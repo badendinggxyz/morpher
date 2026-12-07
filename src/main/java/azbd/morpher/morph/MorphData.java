@@ -3,6 +3,7 @@ package azbd.morpher.morph;
 import azbd.morpher.MorpherMod;
 import azbd.morpher.overlay.CharacterOverlay;
 import azbd.morpher.overlay.OverlayManager;
+import azbd.morpher.util.ResourceUtils;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -13,9 +14,13 @@ import net.minecraft.network.PacketByteBuf;
 import net.minecraft.network.codec.PacketCodec;
 import net.minecraft.network.packet.CustomPayload;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.Identifier;
 import net.minecraft.world.GameRules;
+import net.minecraft.world.PersistentState;
+import net.minecraft.world.PersistentStateManager;
+import net.minecraft.registry.RegistryWrapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -45,6 +50,47 @@ public class MorphData {
     private static final Map<UUID, PlayerMorphState> clientData  = new HashMap<>();
     private static final Map<UUID, PlayerMorphState> serverData  = new HashMap<>();
     private static final Map<UUID, PlayerMorphState> deathBackup = new HashMap<>();
+
+    private static final class PlayerMorphPersistentState extends PersistentState {
+        private static final String DATA_NAME = "morpher_player_morphs";
+        private final Map<UUID, NbtCompound> players = new HashMap<>();
+        private static final PersistentState.Type<PlayerMorphPersistentState> TYPE = new PersistentState.Type<>(
+                PlayerMorphPersistentState::new, PlayerMorphPersistentState::fromNbt, null);
+
+        private static PlayerMorphPersistentState fromNbt(NbtCompound nbt, RegistryWrapper.WrapperLookup lookup) {
+            PlayerMorphPersistentState state = new PlayerMorphPersistentState();
+            NbtCompound entries = nbt.getCompound("players");
+            for (String key : entries.getKeys()) {
+                try { state.players.put(UUID.fromString(key), entries.getCompound(key).copy()); }
+                catch (IllegalArgumentException ignored) { }
+            }
+            return state;
+        }
+
+        @Override public NbtCompound writeNbt(NbtCompound nbt, RegistryWrapper.WrapperLookup lookup) {
+            NbtCompound entries = new NbtCompound();
+            players.forEach((uuid, data) -> entries.put(uuid.toString(), data.copy()));
+            nbt.put("players", entries);
+            return nbt;
+        }
+
+        private static PlayerMorphPersistentState get(MinecraftServer server) {
+            PersistentStateManager manager = server.getOverworld().getPersistentStateManager();
+            return manager.getOrCreate(TYPE, DATA_NAME);
+        }
+
+        private PlayerMorphState load(UUID uuid) {
+            PlayerMorphState result = new PlayerMorphState();
+            NbtCompound data = players.get(uuid);
+            if (data != null) result.fromNbt(data.copy());
+            return result;
+        }
+
+        private void save(UUID uuid, PlayerMorphState player) {
+            players.put(uuid, player.toNbt());
+            markDirty();
+        }
+    }
 
     public static class ExtraLayer {
         public String name = "";
@@ -88,6 +134,7 @@ public class MorphData {
         public boolean cancelAnimation   = false;
         public boolean instantEmote      = false;
         public String  emoteMode         = "additive";
+        public long emoteTriggerId       = 0L;
         public String  layerName             = "";
         public boolean layerEnabled          = true;
         public int     layerTextureIndex     = 0;
@@ -95,7 +142,6 @@ public class MorphData {
         public int     layerAnimationVersion = 0;
         public Map<String, String> layerAnimations = new HashMap<>();
         public String  activeOverlay     = "";
-        public boolean useSpecialPose    = false;
         public String  equipHead         = "";
         public String  equipChest        = "";
         public String  equipLegs         = "";
@@ -107,8 +153,14 @@ public class MorphData {
         public float   overlayNumberSizeBack  = 1.0f;
         public List<ExtraLayer> extraLayers   = new ArrayList<>();
         public String  skinPlayerName    = "";
-        public boolean forceModel        = false;
         public float   nametagOffset     = 0.0f;
+        public boolean layerHand         = true;
+        public boolean armorHand         = true;
+        public boolean capeEnabled       = true;
+        public boolean modelHand         = true;
+        public float   handSize          = 1.0f;
+
+        public boolean isForcedEmoteMode() { return "forced".equalsIgnoreCase(emoteMode); }
 
         public NbtCompound toNbt() {
             NbtCompound nbt = new NbtCompound();
@@ -118,6 +170,9 @@ public class MorphData {
             nbt.putBoolean("hasJoined",         hasJoined);
             nbt.putBoolean("renderCustomModel", renderCustomModel);
             nbt.putString("forcedEmote",        forcedEmote);
+            nbt.putBoolean("cancelAnimation",   cancelAnimation);
+            nbt.putBoolean("instantEmote",      instantEmote);
+            nbt.putString("emoteMode",          emoteMode);
             nbt.putString("layerName",             layerName);
             nbt.putBoolean("layerEnabled",         layerEnabled);
             nbt.putInt("layerTextureIndex",        layerTextureIndex);
@@ -129,12 +184,9 @@ public class MorphData {
             }
             nbt.put("layerAnimations", animsTag);
             nbt.putBoolean("loopEmote",            loopEmote);
-            nbt.putBoolean("cancelAnimation",   cancelAnimation);
+            nbt.putLong("emoteTriggerId", emoteTriggerId);
             nbt.putBoolean("isDead",            isDead);
-            nbt.putBoolean("instantEmote",      instantEmote);
-            nbt.putString("emoteMode",          emoteMode);
             nbt.putString("activeOverlay",      activeOverlay);
-            nbt.putBoolean("useSpecialPose",    useSpecialPose);
             nbt.putString("equipHead",          equipHead);
             nbt.putString("equipChest",         equipChest);
             nbt.putString("equipLegs",          equipLegs);
@@ -151,8 +203,12 @@ public class MorphData {
             }
             nbt.put("extraLayers", list);
             nbt.putString("skinPlayerName", skinPlayerName);
-            nbt.putBoolean("forceModel", forceModel);
             nbt.putFloat("nametagOffset", nametagOffset);
+            nbt.putBoolean("layerHand", layerHand);
+            nbt.putBoolean("armorHand", armorHand);
+            nbt.putBoolean("capeEnabled", capeEnabled);
+            nbt.putBoolean("modelHand", modelHand);
+            nbt.putFloat("handSize", handSize);
 
             return nbt;
         }
@@ -164,6 +220,9 @@ public class MorphData {
             hasJoined         = nbt.getBoolean("hasJoined");
             renderCustomModel = nbt.getBoolean("renderCustomModel");
             forcedEmote       = nbt.getString("forcedEmote");
+            cancelAnimation   = nbt.contains("cancelAnimation") && nbt.getBoolean("cancelAnimation");
+            instantEmote      = nbt.contains("instantEmote") && nbt.getBoolean("instantEmote");
+            emoteMode         = nbt.contains("emoteMode") ? nbt.getString("emoteMode") : "additive";
             layerName             = nbt.getString("layerName");
             layerEnabled          = !nbt.contains("layerEnabled") || nbt.getBoolean("layerEnabled");
             layerTextureIndex     = nbt.contains("layerTextureIndex") ? nbt.getInt("layerTextureIndex") : 0;
@@ -177,12 +236,9 @@ public class MorphData {
                 }
             }
             loopEmote             = nbt.getBoolean("loopEmote");
-            cancelAnimation   = nbt.getBoolean("cancelAnimation");
+            emoteTriggerId        = nbt.getLong("emoteTriggerId");
             isDead            = nbt.getBoolean("isDead");
-            instantEmote      = nbt.getBoolean("instantEmote");
-            emoteMode         = nbt.contains("emoteMode") ? nbt.getString("emoteMode") : "additive";
             activeOverlay     = nbt.contains("activeOverlay") ? nbt.getString("activeOverlay") : "";
-            useSpecialPose    = nbt.contains("useSpecialPose") && nbt.getBoolean("useSpecialPose");
             equipHead         = nbt.contains("equipHead") ? nbt.getString("equipHead") : "";
             equipChest        = nbt.contains("equipChest") ? nbt.getString("equipChest") : "";
             equipLegs         = nbt.contains("equipLegs") ? nbt.getString("equipLegs") : "";
@@ -201,8 +257,12 @@ public class MorphData {
                 }
             }
             skinPlayerName = nbt.contains("skinPlayerName") ? nbt.getString("skinPlayerName") : "";
-            forceModel     = nbt.contains("forceModel") && nbt.getBoolean("forceModel");
             nametagOffset  = nbt.contains("nametagOffset") ? nbt.getFloat("nametagOffset") : 0.0f;
+            layerHand      = !nbt.contains("layerHand") || nbt.getBoolean("layerHand");
+            armorHand      = !nbt.contains("armorHand") || nbt.getBoolean("armorHand");
+            capeEnabled    = !nbt.contains("capeEnabled") || nbt.getBoolean("capeEnabled");
+            modelHand      = !nbt.contains("modelHand") || nbt.getBoolean("modelHand");
+            handSize       = nbt.contains("handSize") ? nbt.getFloat("handSize") : 1.0f;
         }
 
         public void copyFrom(PlayerMorphState o) {
@@ -212,6 +272,9 @@ public class MorphData {
             hasJoined         = o.hasJoined;
             renderCustomModel = o.renderCustomModel;
             forcedEmote       = o.forcedEmote;
+            cancelAnimation   = o.cancelAnimation;
+            instantEmote      = o.instantEmote;
+            emoteMode         = o.emoteMode;
             layerName             = o.layerName;
             layerEnabled          = o.layerEnabled;
             layerTextureIndex     = o.layerTextureIndex;
@@ -220,12 +283,9 @@ public class MorphData {
             layerAnimations.clear();
             layerAnimations.putAll(o.layerAnimations);
             loopEmote             = o.loopEmote;
-            cancelAnimation   = o.cancelAnimation;
+            emoteTriggerId        = o.emoteTriggerId;
             isDead            = o.isDead;
-            instantEmote      = o.instantEmote;
-            emoteMode         = o.emoteMode;
             activeOverlay     = o.activeOverlay;
-            useSpecialPose    = o.useSpecialPose;
             equipHead         = o.equipHead;
             equipChest        = o.equipChest;
             equipLegs         = o.equipLegs;
@@ -241,11 +301,13 @@ public class MorphData {
                 extraLayers.add(layer.copy());
             }
             skinPlayerName = o.skinPlayerName;
-            forceModel     = o.forceModel;
             nametagOffset  = o.nametagOffset;
+            layerHand      = o.layerHand;
+            armorHand      = o.armorHand;
+            capeEnabled    = o.capeEnabled;
+            modelHand      = o.modelHand;
+            handSize       = o.handSize;
         }
-
-        public boolean isForcedEmoteMode() { return "forced".equalsIgnoreCase(emoteMode); }
 
         public void sync(Entity entity) {
             if (entity.getWorld().isClient) return;
@@ -256,6 +318,8 @@ public class MorphData {
 
     private static void sendSyncPacket(ServerPlayerEntity player, PlayerMorphState state) {
         if (player == null || player.isDisconnected()) return;
+
+        PlayerMorphPersistentState.get(player.getServer()).save(player.getUuid(), state);
 
         SyncPayload payload = new SyncPayload(player.getUuid(), state.toNbt());
         sendPayload(player, payload);
@@ -294,10 +358,17 @@ public class MorphData {
         state.forcedEmote = "empty";
         boolean needsVisibilityDelay = !state.hasJoined || state.isDead;
         if (needsVisibilityDelay) state.isDead = true;
-        if (!state.hasJoined) state.hasJoined = true;
 
-        if (ForceModelManager.isGlobalForceModelEnabled()) {
-            state.renderCustomModel = true;
+        if (!state.hasJoined) {
+            state.hasJoined = true;
+            MinecraftServer server = player.getServer();
+            if (server != null) {
+                ForceModelManager forceMgr = ForceModelManager.get(server);
+                if (forceMgr.isEnabled()) {
+                    state.renderCustomModel = true;
+                    forceMgr.applyPresetTo(player);
+                }
+            }
         }
         state.sync(player);
         if (needsVisibilityDelay) {
@@ -348,7 +419,6 @@ public class MorphData {
                 s.activeLayerAnimation  = backup.activeLayerAnimation;
                 s.layerAnimationVersion = backup.layerAnimationVersion;
                 s.hasJoined         = backup.hasJoined;
-                s.emoteMode         = backup.emoteMode;
                 s.activeOverlay     = backup.activeOverlay;
                 s.equipHead         = backup.equipHead;
                 s.equipChest        = backup.equipChest;
@@ -367,7 +437,6 @@ public class MorphData {
                 s.isDead            = false;
                 s.forcedEmote       = "empty";
                 s.loopEmote         = false;
-                s.cancelAnimation   = false;
                 s.sync(player);
             });
             deathBackup.remove(uuid);
@@ -393,7 +462,21 @@ public class MorphData {
         syncAllPlayersInWorld(newPlayer);
     }
 
-    public static void handleDimensionChange(ServerPlayerEntity player) { syncAllPlayersInWorld(player); }
+    public static void handleDimensionChange(ServerPlayerEntity player) {
+        syncToTrackingPlayers(player);
+        syncAllPlayersInWorld(player);
+    }
+
+    public static void syncToTrackingPlayers(ServerPlayerEntity player) {
+        SyncPayload payload = new SyncPayload(player.getUuid(), getOrCreate(player).toNbt());
+        for (ServerPlayerEntity viewer : net.fabricmc.fabric.api.networking.v1.PlayerLookup.tracking(player)) {
+            sendPayload(viewer, payload);
+        }
+    }
+
+    public static void syncToPlayer(ServerPlayerEntity subject, ServerPlayerEntity viewer) {
+        sendPayload(viewer, new SyncPayload(subject.getUuid(), getOrCreate(subject).toNbt()));
+    }
 
     public static void handlePlayerDisconnect(ServerPlayerEntity player) {
         UUID uuid = player.getUuid();
@@ -401,6 +484,9 @@ public class MorphData {
         PlayerMorphState state = getOrCreate(player);
         state.forcedEmote = "empty";
         state.isDead      = true;
+        if (player.getServer() != null) {
+            PlayerMorphPersistentState.get(player.getServer()).save(uuid, state);
+        }
         SyncPayload payload = new SyncPayload(uuid, state.toNbt());
         for (ServerPlayerEntity other : player.getServerWorld().getPlayers()) {
             if (other != player) sendPayload(other, payload);
@@ -411,18 +497,19 @@ public class MorphData {
         CharacterOverlay overlay = OverlayManager.getOverlay(overlayKey);
         if (overlay == null) return false;
         PlayerMorphState state  = getOrCreate(player);
-        state.model             = clean(overlay.model);
-        state.texture           = clean(overlay.texture);
-        state.animation         = clean(overlay.animation);
+        state.model             = ResourceUtils.cleanModelPath(overlay.model);
+        state.texture           = ResourceUtils.cleanTexturePath(overlay.texture);
+        state.animation         = ResourceUtils.cleanAnimationPath(overlay.animation);
         state.renderCustomModel = true;
         state.activeOverlay     = overlayKey;
         state.emoteMode         = overlay.emote_mode != null ? overlay.emote_mode : "additive";
         if (overlay.layer != null) {
-            state.layerName         = clean(overlay.layer.model);
+            state.layerName         = ResourceUtils.cleanModelPath(overlay.layer.model);
             state.layerEnabled      = overlay.layer.enabled;
             state.layerTextureIndex = 0;
         } else {
             state.layerName = "";
+            state.layerEnabled = true;
         }
         if (overlay.equipment != null) {
             state.equipHead  = overlay.equipment.head  != null ? overlay.equipment.head  : "";
@@ -431,6 +518,23 @@ public class MorphData {
             state.equipFeet  = overlay.equipment.feet  != null ? overlay.equipment.feet  : "";
         } else {
             state.equipHead = state.equipChest = state.equipLegs = state.equipFeet = "";
+        }
+        state.extraLayers.clear();
+        List<CharacterOverlay.ExtraLayerDef> extras = overlay.extra_layers != null ? overlay.extra_layers : overlay.extralayers;
+        if (extras != null) {
+            for (CharacterOverlay.ExtraLayerDef def : extras) {
+                state.extraLayers.add(new ExtraLayer(ResourceUtils.cleanModelPath(def.getModelName()), ResourceUtils.cleanTexturePath(def.texture)));
+            }
+        }
+        if (overlay.layer_hand != null) {
+            state.layerHand = overlay.layer_hand;
+        } else if (overlay.layerhand != null) {
+            state.layerHand = overlay.layerhand;
+        }
+        if (overlay.armor_hand != null) {
+            state.armorHand = overlay.armor_hand;
+        } else if (overlay.armorhand != null) {
+            state.armorHand = overlay.armorhand;
         }
         state.sync(player);
         return true;
@@ -473,10 +577,23 @@ public class MorphData {
         state.activeLayerAnimation  = "";
         state.layerAnimationVersion = 0;
         state.loopEmote             = false;
-        state.cancelAnimation   = false;
         state.isDead            = false;
-        state.emoteMode         = "additive";
         state.activeOverlay     = "";
+        state.equipHead         = "";
+        state.equipChest        = "";
+        state.equipLegs         = "";
+        state.equipFeet         = "";
+        state.scale             = 0.9375f;
+        state.skinPlayerName    = "";
+        state.layerHand         = true;
+        state.armorHand         = true;
+        state.capeEnabled       = true;
+        state.modelHand         = true;
+        state.handSize          = 1.0f;
+        state.cancelAnimation   = false;
+        state.instantEmote      = false;
+        state.emoteMode         = "additive";
+        state.nametagOffset     = 0.0f;
         state.overlayNumberFront     = "";
         state.overlayNumberBack      = "";
         state.overlayNumberSizeFront = 1.0f;
@@ -486,16 +603,18 @@ public class MorphData {
         state.sync(player);
     }
 
-    private static void syncAllPlayersInWorld(Entity trigger) {
+    public static void syncAllPlayersInWorld(Entity trigger) {
         if (!(trigger.getWorld() instanceof ServerWorld world)) return;
         for (ServerPlayerEntity p : world.getPlayers()) getOrCreate(p).sync(p);
     }
 
     private static PlayerMorphState getOrCreate(PlayerEntity player) {
         UUID uuid = player.getUuid();
-        return player.getWorld().isClient
-                ? clientData.computeIfAbsent(uuid, k -> new PlayerMorphState())
-                : serverData.computeIfAbsent(uuid, k -> new PlayerMorphState());
+        if (player.getWorld().isClient) return clientData.computeIfAbsent(uuid, k -> new PlayerMorphState());
+        if (player instanceof ServerPlayerEntity serverPlayer && serverPlayer.getServer() != null) {
+            return serverData.computeIfAbsent(uuid, k -> PlayerMorphPersistentState.get(serverPlayer.getServer()).load(k));
+        }
+        return serverData.computeIfAbsent(uuid, k -> new PlayerMorphState());
     }
 
     public static PlayerMorphState get(Entity entity) {
@@ -503,26 +622,10 @@ public class MorphData {
         return getOrCreate(player);
     }
 
-    public static boolean hasCustomModel(Entity entity) { return get(entity).renderCustomModel; }
-
-    public static void setCustomModel(Entity entity, boolean enabled) {
-        if (!(entity instanceof PlayerEntity player)) return;
-        PlayerMorphState state = getOrCreate(player);
-        state.renderCustomModel = enabled;
-        if (!entity.getWorld().isClient && entity instanceof ServerPlayerEntity sp) state.sync(sp);
-    }
-
     public static void clearAllData() {
         clientData.clear();
         serverData.clear();
         deathBackup.clear();
-    }
-
-    public static int getBackupCount() { return deathBackup.size(); }
-
-    private static String clean(String s) {
-        if (s == null) return "";
-        return s.replace(".geo.json", "").replace(".png", "").replace(".animation.json", "");
     }
 
     private static void sendPayload(ServerPlayerEntity player, CustomPayload payload) {

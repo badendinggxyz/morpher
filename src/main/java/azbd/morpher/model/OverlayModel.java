@@ -1,7 +1,7 @@
 package azbd.morpher.model;
 
 import azbd.morpher.morph.MorphEntity;
-import net.minecraft.client.MinecraftClient;
+import azbd.morpher.util.ResourceUtils;
 import net.minecraft.util.Identifier;
 import software.bernie.geckolib.model.GeoModel;
 
@@ -14,7 +14,12 @@ public class OverlayModel extends GeoModel<MorphEntity> {
     }
 
     public void setOverlayName(String name) {
-        this.overlayName = (name != null && !name.isEmpty()) ? name : null;
+        if (name != null) {
+            String trimmed = name.trim();
+            this.overlayName = (!trimmed.isEmpty() && !"empty".equalsIgnoreCase(trimmed)) ? trimmed : null;
+        } else {
+            this.overlayName = null;
+        }
     }
 
     public String getOverlayName() {
@@ -28,28 +33,33 @@ public class OverlayModel extends GeoModel<MorphEntity> {
     @Override
     public Identifier getModelResource(MorphEntity entity) {
         if (overlayName == null) return null;
-        return Identifier.of("morpher", "geo/" + overlayName + ".geo.json");
+        if (overlayName.contains(":")) {
+            return ResourceUtils.formatGeoIdentifier(overlayName);
+        }
+        String clean = ResourceUtils.cleanModelPath(overlayName);
+        return ResourceUtils.safeIdentifier("morpher", "geo/" + clean + ".geo.json");
     }
 
     @Override
     public Identifier getTextureResource(MorphEntity entity) {
         if (overlayName == null) return null;
-        return Identifier.of("morpher", "textures/" + overlayName + ".png");
+        if (overlayName.contains(":")) {
+            return ResourceUtils.formatTextureIdentifier(overlayName);
+        }
+        String clean = ResourceUtils.cleanTexturePath(overlayName);
+        return ResourceUtils.safeIdentifier("morpher", "textures/" + clean + ".png");
     }
 
     @Override
     public Identifier getAnimationResource(MorphEntity entity) {
-        return null;
+        return Identifier.of("morpher", "animations/default.animation.json");
     }
 
     public boolean modelExists(MorphEntity entity) {
         if (overlayName == null) return false;
         try {
             Identifier modelId = getModelResource(entity);
-            return MinecraftClient.getInstance()
-                    .getResourceManager()
-                    .getResource(modelId)
-                    .isPresent();
+            return ResourceUtils.isLoaded(modelId);
         } catch (Exception e) {
             return false;
         }

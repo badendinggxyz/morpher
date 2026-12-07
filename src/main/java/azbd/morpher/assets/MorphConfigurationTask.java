@@ -19,6 +19,12 @@ public final class MorphConfigurationTask implements ServerPlayerConfigurationTa
     @Override
     public void sendPacket(Consumer<Packet<?>> sender) {
         AssetServer.sendToHandler(handler);
+        MorpherMod.scheduleTask(600, () -> {
+            try {
+                handler.completeTask(KEY);
+            } catch (Exception ignored) {
+            }
+        });
     }
 
     @Override

@@ -2,7 +2,10 @@ package azbd.morpher.render.layer;
 
 import azbd.morpher.morph.MorphData;
 import azbd.morpher.morph.MorphEntity;
+import azbd.morpher.overlay.CharacterOverlay;
+import azbd.morpher.overlay.OverlayManager;
 import azbd.morpher.render.MorphRenderer;
+import azbd.morpher.render.handlers.GeoBoneUtils;
 import net.minecraft.client.render.RenderLayer;
 import net.minecraft.client.render.VertexConsumer;
 import net.minecraft.client.render.VertexConsumerProvider;
@@ -23,7 +26,7 @@ import java.util.Map;
 public class AnimatedGeoLayer extends GeoRenderLayer<MorphEntity> {
 
     private final AnimatedLayerModel layerAnimModel = new AnimatedLayerModel();
-    private final AnimatedLayerAnimatable animatableLayer = new AnimatedLayerAnimatable();
+    private final Map<String, AnimatedLayerAnimatable> layerAnimatables = new java.util.HashMap<>();
     private final Map<GeoBone, float[]> boneStateMap = new IdentityHashMap<>();
 
     public AnimatedGeoLayer(GeoRenderer<MorphEntity> entityRenderer) {
@@ -44,17 +47,20 @@ public class AnimatedGeoLayer extends GeoRenderLayer<MorphEntity> {
         MorphData.PlayerMorphState state = MorphData.get(player);
         if (!state.layerEnabled) return;
 
-        List<String> allLayers = buildLayerList(state);
+        List<LayerEntry> allLayers = buildLayerList(state);
         if (allLayers.isEmpty()) return;
 
         String globalAnim = state.activeLayerAnimation;
         int version = state.layerAnimationVersion;
 
-        for (String layerName : allLayers) {
+        for (LayerEntry entry : allLayers) {
+            String layerName = entry.model;
             if (layerName == null || layerName.isEmpty() || "empty".equalsIgnoreCase(layerName)) continue;
 
             String activeAnim = state.layerAnimations.getOrDefault(layerName, globalAnim);
             layerAnimModel.setLayerName(layerName);
+            layerAnimModel.setTextureName(entry.texture);
+            AnimatedLayerAnimatable animatableLayer = layerAnimatables.computeIfAbsent(layerName, ignored -> new AnimatedLayerAnimatable());
             animatableLayer.setCurrentAnim(activeAnim, version);
 
             Identifier modelId  = layerAnimModel.getModelResource(animatableLayer);
@@ -71,10 +77,9 @@ public class AnimatedGeoLayer extends GeoRenderLayer<MorphEntity> {
 
             if (!activeAnim.isEmpty() && !"none".equalsIgnoreCase(activeAnim) && !"empty".equalsIgnoreCase(activeAnim)) {
                 try {
-                    float animTick = (float) animatableLayer.getTick(animatableLayer);
                     AnimationState<AnimatedLayerAnimatable> animState =
                             new AnimationState<>(animatableLayer, 0, 0, partialTick, false);
-                    layerAnimModel.handleAnimations(animatableLayer, getLayerInstanceId(player, layerName), animState, animTick);
+                    layerAnimModel.handleAnimations(animatableLayer, getLayerInstanceId(player, layerName), animState, partialTick);
                 } catch (Exception ignored) {}
             }
 
@@ -85,21 +90,34 @@ public class AnimatedGeoLayer extends GeoRenderLayer<MorphEntity> {
                         0xFFFFFFFF);
             } finally {
                 poseStack.pop();
+                restoreSnapshot(layerGeoModel.topLevelBones());
             }
-
-            restoreSnapshot(layerGeoModel.topLevelBones());
         }
     }
 
-    private List<String> buildLayerList(MorphData.PlayerMorphState state) {
-        List<String> list = new ArrayList<>();
+    private static class LayerEntry {
+        final String model;
+        final String texture;
+        LayerEntry(String model, String texture) {
+            this.model = model;
+            this.texture = texture;
+        }
+    }
+
+    private List<LayerEntry> buildLayerList(MorphData.PlayerMorphState state) {
+        List<LayerEntry> list = new ArrayList<>();
         if (state.layerName != null && !state.layerName.isEmpty() && !"empty".equalsIgnoreCase(state.layerName)) {
-            list.add(state.layerName);
+            String texture = "";
+            CharacterOverlay overlay = OverlayManager.getOverlay(state.activeOverlay);
+            if (overlay != null && overlay.layer != null) {
+                texture = overlay.layer.getTexture(state.layerTextureIndex);
+            }
+            list.add(new LayerEntry(state.layerName, texture));
         }
         if (state.extraLayers != null) {
             for (MorphData.ExtraLayer el : state.extraLayers) {
                 if (el.name != null && !el.name.isEmpty() && !"empty".equalsIgnoreCase(el.name)) {
-                    list.add(el.name);
+                    list.add(new LayerEntry(el.name, el.texture));
                 }
             }
         }
@@ -107,53 +125,15 @@ public class AnimatedGeoLayer extends GeoRenderLayer<MorphEntity> {
     }
 
     private void saveAndReset(List<? extends GeoBone> bones) {
-        for (GeoBone bone : bones) {
-            boneStateMap.put(bone, new float[]{
-                    bone.getRotX(),   bone.getRotY(),   bone.getRotZ(),
-                    bone.getPosX(),   bone.getPosY(),   bone.getPosZ(),
-                    bone.getScaleX(), bone.getScaleY(), bone.getScaleZ(),
-                    bone.getPivotX(), bone.getPivotY(), bone.getPivotZ()
-            });
-
-            var init = bone.getInitialSnapshot();
-            bone.setRotX(init.getRotX());   bone.setRotY(init.getRotY());   bone.setRotZ(init.getRotZ());
-            bone.markRotationAsChanged();
-            bone.setPosX(init.getOffsetX()); bone.setPosY(init.getOffsetY()); bone.setPosZ(init.getOffsetZ());
-            bone.markPositionAsChanged();
-            bone.setScaleX(init.getScaleX()); bone.setScaleY(init.getScaleY()); bone.setScaleZ(init.getScaleZ());
-            bone.markScaleAsChanged();
-
-            saveAndReset(bone.getChildBones());
-        }
+        GeoBoneUtils.saveAndReset(bones, boneStateMap, false);
     }
 
     private void restoreSnapshot(List<? extends GeoBone> bones) {
-        for (GeoBone bone : bones) {
-            float[] s = boneStateMap.remove(bone);
-            if (s != null) {
-                bone.setRotX(s[0]);   bone.setRotY(s[1]);   bone.setRotZ(s[2]);   bone.markRotationAsChanged();
-                bone.setPosX(s[3]);   bone.setPosY(s[4]);   bone.setPosZ(s[5]);   bone.markPositionAsChanged();
-                bone.setScaleX(s[6]); bone.setScaleY(s[7]); bone.setScaleZ(s[8]); bone.markScaleAsChanged();
-                bone.setPivotX(s[9]); bone.setPivotY(s[10]); bone.setPivotZ(s[11]);
-            }
-            restoreSnapshot(bone.getChildBones());
-        }
+        GeoBoneUtils.restore(bones, boneStateMap);
     }
 
     private void copyPlayerBones(BakedGeoModel playerModel, List<? extends GeoBone> layerBones) {
-        if (playerModel == null || layerBones == null) return;
-        for (GeoBone dst : layerBones) {
-            playerModel.getBone(dst.getName()).ifPresent(src -> {
-                dst.setPosX(src.getPosX());   dst.setPosY(src.getPosY());   dst.setPosZ(src.getPosZ());
-                dst.setRotX(src.getRotX());   dst.setRotY(src.getRotY());   dst.setRotZ(src.getRotZ());
-                dst.setScaleX(src.getScaleX()); dst.setScaleY(src.getScaleY()); dst.setScaleZ(src.getScaleZ());
-                dst.setPivotX(src.getPivotX()); dst.setPivotY(src.getPivotY()); dst.setPivotZ(src.getPivotZ());
-                dst.markRotationAsChanged();
-                dst.markPositionAsChanged();
-                dst.markScaleAsChanged();
-            });
-            copyPlayerBones(playerModel, dst.getChildBones());
-        }
+        GeoBoneUtils.copyAnimations(playerModel, layerBones);
     }
 
     private long getLayerInstanceId(PlayerEntity player, String layerName) {

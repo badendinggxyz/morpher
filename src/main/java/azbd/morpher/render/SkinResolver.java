@@ -16,12 +16,15 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.util.Base64;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 public class SkinResolver {
 
+    private static final Pattern VALID_NAME = Pattern.compile("^[A-Za-z0-9_]{1,16}$");
     private static final Map<String, Identifier> cache = new ConcurrentHashMap<>();
     private static final Map<String, SkinTextures.Model> modelCache = new ConcurrentHashMap<>();
     private static final Map<String, Boolean> pending = new ConcurrentHashMap<>();
@@ -29,11 +32,16 @@ public class SkinResolver {
     public static Identifier getSkin(String playerName) {
         if (playerName == null || playerName.isEmpty()) return null;
 
-        String key = playerName.toLowerCase();
+        String key = playerName.toLowerCase(Locale.ROOT);
 
-        if (cache.containsKey(key)) {
-            Identifier id = cache.get(key);
-            return id.getPath().equals("empty") ? null : id;
+        Identifier cached = cache.get(key);
+        if (cached != null) {
+            return cached.getPath().equals("empty") ? null : cached;
+        }
+
+        if (!VALID_NAME.matcher(playerName).matches()) {
+            cache.put(key, Identifier.of("morpher", "empty"));
+            return null;
         }
 
         if (pending.containsKey(key)) return null;
@@ -96,12 +104,6 @@ public class SkinResolver {
                     JsonObject propObj = prop.getAsJsonObject();
                     if ("textures".equals(propObj.get("name").getAsString())) {
                         String value = propObj.get("value").getAsString();
-                        String decoded = new String(Base64.getDecoder().decode(value));
-                        JsonObject textures = JsonParser.parseString(decoded).getAsJsonObject()
-                                .getAsJsonObject("textures")
-                                .getAsJsonObject("SKIN");
-                        String skinUrl = textures.get("url").getAsString();
-
                         UUID uuid = uuidFromUndashed(uuidStr);
                         GameProfile profile = new GameProfile(uuid, playerName);
                         profile.getProperties().put("textures", new Property("textures", value));
@@ -119,6 +121,10 @@ public class SkinResolver {
                                     cache.put(key, Identifier.of("morpher", "empty"));
                                 }
                                 pending.remove(key);
+                            }).exceptionally(throwable -> {
+                                cache.put(key, Identifier.of("morpher", "empty"));
+                                pending.remove(key);
+                                return null;
                             });
                         });
                         return;
@@ -142,7 +148,7 @@ public class SkinResolver {
 
     public static SkinTextures.Model getSkinModel(String playerName) {
         if (playerName == null || playerName.isEmpty()) return null;
-        return modelCache.get(playerName.toLowerCase());
+        return modelCache.get(playerName.toLowerCase(Locale.ROOT));
     }
 
     public static String resolvePlayerModelPath(PlayerEntity player, MorphData.PlayerMorphState state) {
@@ -179,9 +185,10 @@ public class SkinResolver {
             modelCache.clear();
             pending.clear();
         } else {
-            cache.remove(playerName.toLowerCase());
-            modelCache.remove(playerName.toLowerCase());
-            pending.remove(playerName.toLowerCase());
+            String key = playerName.toLowerCase(Locale.ROOT);
+            cache.remove(key);
+            modelCache.remove(key);
+            pending.remove(key);
         }
     }
 

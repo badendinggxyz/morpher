@@ -39,9 +39,9 @@ public abstract class InventoryMixin {
             at = @At("HEAD"),
             cancellable = true
     )
-    private static void onDrawEntity(DrawContext context, int x1, int y1, int x2, int y2, int size,
-                                     float renderScale, float mouseX, float mouseY,
-                                     LivingEntity entity, CallbackInfo ci) {
+    private static void morpher$onDrawEntity(DrawContext context, int x1, int y1, int x2, int y2, int size,
+                                             float renderScale, float mouseX, float mouseY,
+                                             LivingEntity entity, CallbackInfo ci) {
 
         if (!(entity instanceof AbstractClientPlayerEntity player)) return;
         if (player != mc.player) return;
@@ -113,9 +113,11 @@ public abstract class InventoryMixin {
 
         context.enableScissor(x1, y1, x2, y2);
 
+        boolean matricesPushed = false;
         try {
             var matrices = context.getMatrices();
             matrices.push();
+            matricesPushed = true;
 
             matrices.translate((int)centerX, (int)centerY, 150.0);
             matrices.scale(1.0f, 1.0f, -1.0f);
@@ -143,11 +145,11 @@ public abstract class InventoryMixin {
             DiffuseLighting.disableGuiDepthLighting();
             RenderSystem.disableDepthTest();
 
-            matrices.pop();
-
         } catch (Exception e) {
-            e.printStackTrace();
+            azbd.morpher.util.LogOnce.warn("inventory-render-" + e.getClass().getName(),
+                    "[Morpher] Inventory morph preview render failed.", e);
         } finally {
+            if (matricesPushed) context.getMatrices().pop();
             renderer.setGuiRender(false);
         }
 
@@ -228,19 +230,6 @@ public abstract class InventoryMixin {
 
     @Unique
     private static MorphRenderer createRenderer() {
-        try {
-            EntityRendererFactory.Context context = new EntityRendererFactory.Context(
-                    mc.getEntityRenderDispatcher(),
-                    mc.getItemRenderer(),
-                    mc.getBlockRenderManager(),
-                    mc.getEntityRenderDispatcher().getHeldItemRenderer(),
-                    mc.getResourceManager(),
-                    mc.getEntityModelLoader(),
-                    mc.textRenderer
-            );
-            return new MorphRenderer(context);
-        } catch (Exception e) {
-            return null;
-        }
+        return azbd.morpher.render.RenderHelpers.createRenderer();
     }
 }

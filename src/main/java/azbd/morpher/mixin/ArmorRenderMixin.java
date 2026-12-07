@@ -6,6 +6,7 @@ import azbd.morpher.model.ArmorModelCreator;
 import azbd.morpher.morph.MorphData;
 import azbd.morpher.morph.MorphEntity;
 import azbd.morpher.render.MorphRenderer;
+import azbd.morpher.util.ResourceUtils;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.AbstractClientPlayerEntity;
 import net.minecraft.client.render.*;
@@ -24,7 +25,6 @@ import net.minecraft.item.trim.ArmorTrim;
 import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.util.Arm;
 import net.minecraft.util.Identifier;
-import net.minecraft.world.LightType;
 import org.joml.Quaternionf;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -48,16 +48,22 @@ public abstract class ArmorRenderMixin {
 
     @Unique
     private final Map<UUID, MorphRenderer> armorRendererCache = new ConcurrentHashMap<>();
+    @Unique
+    private final azbd.morpher.model.OverlayModel morpher$chestOverlayModel = new azbd.morpher.model.OverlayModel();
+    @Unique
+    private final ArmorModel morpher$chestArmorModel = new ArmorModel(EquipmentSlot.CHEST);
+    @Unique
+    private final Map<ArmorModelRegistry.Entry, ArmorModelCreator> morpher$customArmorModels = new ConcurrentHashMap<>();
 
     @Inject(method = "renderArmHoldingItem", at = @At("TAIL"))
-    private void onRenderArmArmor(MatrixStack matrices, VertexConsumerProvider buffers, int light,
-                                  float equipProgress, float swingProgress, Arm arm, CallbackInfo ci) {
+    private void morpher$onRenderArmArmor(MatrixStack matrices, VertexConsumerProvider buffers, int light,
+                                          float equipProgress, float swingProgress, Arm arm, CallbackInfo ci) {
 
         AbstractClientPlayerEntity player = client.player;
         if (player == null) return;
 
         MorphData.PlayerMorphState state = MorphData.get(player);
-        if (!state.renderCustomModel || state.isDead || player.isSpectator()) return;
+        if (!state.renderCustomModel || state.isDead || player.isSpectator() || !state.armorHand) return;
 
         ItemStack chestStack = player.getEquippedStack(EquipmentSlot.CHEST);
         if (!(chestStack.getItem() instanceof ArmorItem)) return;
@@ -66,30 +72,40 @@ public abstract class ArmorRenderMixin {
         String materialName = getMaterialName(armorItem);
 
         try {
-            Optional<ArmorModelRegistry.Entry> customArmor = ArmorModelRegistry.get(chestStack);
+            Optional<ArmorModelRegistry.Entry> customArmor = ArmorModelRegistry.get(chestStack, EquipmentSlot.CHEST);
+
+            UUID playerUuid = player.getUuid();
+            MorphRenderer renderer = armorRendererCache.computeIfAbsent(playerUuid, uuid -> createRenderer());
+            if (renderer == null) throw new Exception("Error al crear renderer");
+
+            renderer.setCurrentEntity(player);
+            MorphEntity animatable = (MorphEntity) renderer.getAnimatable();
+            if (animatable == null) throw new Exception("Animatable es null");
+            animatable.setRenderer(renderer, player);
+
+            azbd.morpher.model.OverlayModel chestOverlay = morpher$chestOverlayModel;
+            chestOverlay.setOverlayName(state.equipChest);
+
+            if (chestOverlay.hasOverlay() && chestOverlay.modelExists(animatable)) {
+                renderOverlayArmorSafely(matrices, buffers, light, arm, player, chestStack, chestOverlay, customArmor.orElse(null));
+                return;
+            }
+
             if (customArmor.isPresent() && customArmorResourcesExist(customArmor.get())) {
                 renderCustomArmorSafely(matrices, buffers, light, arm, player, chestStack, customArmor.get());
-            } else {
-                UUID playerUuid = player.getUuid();
-                MorphRenderer renderer = armorRendererCache.computeIfAbsent(playerUuid, uuid -> createRenderer());
-                if (renderer == null) throw new Exception("Error al crear renderer");
-
-                renderer.setCurrentEntity(player);
-                MorphEntity animatable = (MorphEntity) renderer.getAnimatable();
-                animatable.setRenderer(renderer, player);
-
-                if (renderer.getArmorHandler().renderExternalArmorOnArm(
-                        matrices, player, animatable, buffers, 1.0F, light,
-                        getDamageOverlay(player), chestStack, arm)) {
-                    return;
-                }
-
-                renderArmorSafely(matrices, buffers, light, arm, player, state, chestStack, materialName);
+                return;
             }
+
+            if (renderer.getArmorHandler().renderExternalArmorOnArm(
+                    matrices, player, animatable, buffers, 1.0F, light,
+                    OverlayTexture.DEFAULT_UV, chestStack, arm)) {
+                return;
+            }
+
+            renderArmorSafely(matrices, buffers, light, arm, player, state, chestStack, materialName);
         } catch (Exception e) {
-            if (client.getDebugHud().shouldShowDebugHud()) {
-                e.printStackTrace();
-            }
+            azbd.morpher.util.LogOnce.warn("first-person-armor-" + e.getClass().getName(),
+                    "[Morpher] First-person armor render failed.", e);
         }
     }
 
@@ -110,7 +126,7 @@ public abstract class ArmorRenderMixin {
 
         animatable.setRenderer(renderer, player);
 
-        ArmorModel armorModel = new ArmorModel(EquipmentSlot.CHEST);
+        ArmorModel armorModel = morpher$chestArmorModel;
         armorModel.setCustomMaterial(materialName);
 
         try {
@@ -125,11 +141,8 @@ public abstract class ArmorRenderMixin {
         Optional<GeoBone> armorBone = armorModel.getBone(boneName);
         if (!armorBone.isPresent()) throw new Exception("Hueso '" + boneName + "' no encontrado");
 
-        RenderLayer armorTexture = RenderLayer.getArmorCutoutNoCull(
-                armorModel.getTextureResource(animatable));
-
-        int     packedLight   = calculateLight(player);
-        int     damageOverlay = getDamageOverlay(player);
+        int     packedLight   = light;
+        int     damageOverlay = OverlayTexture.DEFAULT_UV;
         float[] armorColor    = calculateArmorColor(chestStack);
 
         int packedColor = (255 << 24)
@@ -148,11 +161,108 @@ public abstract class ArmorRenderMixin {
         GeoBone armorGeoBone = armorBone.get();
         resetBoneToInitialSnapshot(armorGeoBone);
 
+        java.util.List<Identifier> allLayers = ArmorModel.resolveAllLayerTextures(chestStack, EquipmentSlot.CHEST);
+        if (allLayers.size() > 1) {
+            boolean first = true;
+            for (Identifier layerTex : allLayers) {
+                RenderLayer armorTexture = RenderLayer.getArmorCutoutNoCull(layerTex);
+                int color = first ? packedColor : 0xFFFFFFFF;
+                renderer.renderRecursively(
+                        matrices, animatable, armorGeoBone,
+                        armorTexture, buffers, ItemRenderer.getArmorGlintConsumer(
+                                buffers, armorTexture, first && chestStack.hasGlint()),
+                        true, 1.0F, packedLight, damageOverlay, color);
+                first = false;
+            }
+        } else {
+            Identifier armorTexId = ArmorModel.resolveArmorTexture(chestStack, EquipmentSlot.CHEST, materialName);
+            if (armorTexId != null) {
+                RenderLayer armorTexture = RenderLayer.getArmorCutoutNoCull(armorTexId);
+                renderer.renderRecursively(
+                        matrices, animatable, armorGeoBone,
+                        armorTexture, buffers, ItemRenderer.getArmorGlintConsumer(
+                                buffers, armorTexture, chestStack.hasGlint()),
+                        true, 1.0F, packedLight, damageOverlay, packedColor);
+            }
+        }
+
+        if (chestStack.getItem() instanceof ArmorItem armorItem) {
+            renderArmTrim(renderer, matrices, animatable, armorGeoBone, buffers,
+                    chestStack, armorItem, packedLight, damageOverlay);
+        }
+
+        matrices.pop();
+    }
+
+    @Unique
+    private void renderOverlayArmorSafely(MatrixStack matrices, VertexConsumerProvider buffers, int light,
+                                          Arm arm, AbstractClientPlayerEntity player,
+                                          ItemStack chestStack, azbd.morpher.model.OverlayModel overlayModel,
+                                          ArmorModelRegistry.Entry customArmorEntry) throws Exception {
+        UUID playerUuid = player.getUuid();
+
+        MorphRenderer renderer = armorRendererCache.computeIfAbsent(playerUuid, uuid -> createRenderer());
+        if (renderer == null) throw new Exception("Error al crear renderer");
+
+        renderer.setCurrentEntity(player);
+        MorphEntity animatable = (MorphEntity) renderer.getAnimatable();
+        if (animatable == null) throw new Exception("Animatable es null");
+
+        animatable.setRenderer(renderer, player);
+
+        Identifier modelId = overlayModel.getModelResource(animatable);
+        if (!ResourceUtils.isLoaded(modelId)) throw new Exception("Overlay model no cargado: " + modelId);
+
+        software.bernie.geckolib.cache.object.BakedGeoModel bakedModel = overlayModel.getBakedModel(modelId);
+        if (bakedModel == null) throw new Exception("No se pudo hornear overlay model: " + modelId);
+
+        boolean isRightArm = arm == Arm.RIGHT;
+        String boneName = isRightArm ? "right_arm" : "left_arm";
+
+        Optional<GeoBone> armorBone = bakedModel.getBone(boneName)
+                .or(() -> bakedModel.getBone(isRightArm ? "armorRightArm" : "armorLeftArm"))
+                .filter(b -> b instanceof GeoBone).map(b -> (GeoBone) b);
+
+        if (!armorBone.isPresent()) throw new Exception("Hueso de brazo no encontrado en overlay model");
+
+        Identifier textureId = overlayModel.getTextureResource(animatable);
+        if (textureId == null || !ResourceUtils.isLoaded(textureId)) {
+            if (customArmorEntry != null && ResourceUtils.isLoaded(customArmorEntry.texture())) {
+                textureId = customArmorEntry.texture();
+            } else {
+                textureId = ArmorModel.resolveArmorTexture(chestStack, EquipmentSlot.CHEST, null);
+            }
+        }
+        if (textureId == null || !ResourceUtils.isLoaded(textureId)) return;
+
+        RenderLayer armorTexture = RenderLayer.getArmorCutoutNoCull(textureId);
+
+        int packedLight = light;
+        int damageOverlay = OverlayTexture.DEFAULT_UV;
+        float[] armorColor = calculateArmorColor(chestStack);
+
+        int packedColor = (255 << 24)
+                | ((int) (armorColor[0] * 255) << 16)
+                | ((int) (armorColor[1] * 255) << 8)
+                | (int) (armorColor[2] * 255);
+
+        matrices.push();
+        matrices.translate(-0.0125F, 1.5F, -0.012F);
+        matrices.multiply(new Quaternionf().rotationXYZ(
+                (float) Math.toRadians(180.0F),
+                (float) Math.toRadians(180.0F),
+                (float) Math.toRadians(0.0F)
+        ));
+
+        GeoBone armorGeoBone = armorBone.get();
+        resetBoneToInitialSnapshot(armorGeoBone);
+
         renderer.renderRecursively(
                 matrices, animatable, armorGeoBone,
                 armorTexture, buffers, ItemRenderer.getArmorGlintConsumer(
                         buffers, armorTexture, chestStack.hasGlint()),
                 true, 1.0F, packedLight, damageOverlay, packedColor);
+
         if (chestStack.getItem() instanceof ArmorItem armorItem) {
             renderArmTrim(renderer, matrices, animatable, armorGeoBone, buffers,
                     chestStack, armorItem, packedLight, damageOverlay);
@@ -176,20 +286,29 @@ public abstract class ArmorRenderMixin {
 
         animatable.setRenderer(renderer, player);
 
-        ArmorModelCreator armorModel = new ArmorModelCreator(entry);
+        ArmorModelCreator armorModel = morpher$customArmorModels.computeIfAbsent(entry, ArmorModelCreator::new);
         armorModel.getBakedModel(armorModel.getModelResource(animatable));
 
         boolean isRightArm = arm == Arm.RIGHT;
         String boneName = isRightArm ? "right_arm" : "left_arm";
 
-        Optional<GeoBone> armorBone = armorModel.getBone(boneName);
+        Optional<GeoBone> armorBone = armorModel.getBone(boneName)
+                .or(() -> armorModel.getBone(isRightArm ? "armorRightArm" : "armorLeftArm"))
+                .filter(b -> b instanceof GeoBone).map(b -> (GeoBone) b);
+
         if (!armorBone.isPresent()) throw new Exception("Hueso '" + boneName + "' no encontrado");
 
         RenderLayer armorTexture = RenderLayer.getArmorCutoutNoCull(
                 armorModel.getTextureResource(animatable));
 
-        int packedLight = calculateLight(player);
-        int damageOverlay = getDamageOverlay(player);
+        int packedLight = light;
+        int damageOverlay = OverlayTexture.DEFAULT_UV;
+        float[] armorColor = calculateArmorColor(chestStack);
+
+        int packedColor = (255 << 24)
+                | ((int) (armorColor[0] * 255) << 16)
+                | ((int) (armorColor[1] * 255) << 8)
+                | (int) (armorColor[2] * 255);
 
         matrices.push();
         matrices.translate(-0.0125F, 1.5F, -0.012F);
@@ -206,19 +325,20 @@ public abstract class ArmorRenderMixin {
                 matrices, animatable, armorGeoBone,
                 armorTexture, buffers, ItemRenderer.getArmorGlintConsumer(
                         buffers, armorTexture, chestStack.hasGlint()),
-                true, 1.0F, packedLight, damageOverlay, 0xFFFFFFFF);
+                true, 1.0F, packedLight, damageOverlay, packedColor);
+
+        if (chestStack.getItem() instanceof ArmorItem armorItem) {
+            renderArmTrim(renderer, matrices, animatable, armorGeoBone, buffers,
+                    chestStack, armorItem, packedLight, damageOverlay);
+        }
 
         matrices.pop();
     }
 
     @Unique
     private boolean customArmorResourcesExist(ArmorModelRegistry.Entry entry) {
-        try {
-            return client.getResourceManager().getResource(entry.model()).isPresent()
-                    && client.getResourceManager().getResource(entry.texture()).isPresent();
-        } catch (Exception exception) {
-            return false;
-        }
+        if (entry == null) return false;
+        return ResourceUtils.isLoaded(entry.model()) && ResourceUtils.isLoaded(entry.texture());
     }
 
     @Unique
@@ -234,63 +354,20 @@ public abstract class ArmorRenderMixin {
     }
 
     @Unique
-    private void resetBoneRecursively(GeoBone bone) {
-        bone.setRotX(0.0F); bone.setRotY(0.0F); bone.setRotZ(0.0F);
-        bone.setPosX(0.0F); bone.setPosY(0.0F); bone.setPosZ(0.0F);
-        bone.setScaleX(1.0F); bone.setScaleY(1.0F); bone.setScaleZ(1.0F);
-        for (GeoBone child : bone.getChildBones()) resetBoneRecursively(child);
-    }
-
-    @Unique
-    private int calculateLight(AbstractClientPlayerEntity player) {
-        net.minecraft.util.math.BlockPos pos = player.getBlockPos();
-
-        int blockLight = client.world.getLightLevel(LightType.BLOCK, pos);
-        int skyLight   = client.world.getLightLevel(LightType.SKY,   pos);
-
-        if (blockLight == 0 && skyLight == 0) {
-            int maxBlock = 0, maxSky = 0;
-            for (net.minecraft.util.math.BlockPos n : new net.minecraft.util.math.BlockPos[]{
-                    pos.up(), pos.north(), pos.south(), pos.east(), pos.west()
-            }) {
-                int bl = client.world.getLightLevel(LightType.BLOCK, n);
-                int sl = client.world.getLightLevel(LightType.SKY,   n);
-                if (bl > maxBlock) maxBlock = bl;
-                if (sl > maxSky)   maxSky   = sl;
-            }
-            if (maxBlock > 0 || maxSky > 0) {
-                blockLight = maxBlock;
-                skyLight   = maxSky;
-            }
-        }
-
-        return LightmapTextureManager.pack(blockLight, skyLight);
-    }
-
-    @Unique
-    private int getDamageOverlay(AbstractClientPlayerEntity player) {
-        int hurtTime = player.hurtTime;
-        if (hurtTime <= 0) return OverlayTexture.DEFAULT_UV;
-        float intensity = (float) hurtTime / 10.0F;
-        return OverlayTexture.packUv((int)(intensity * 3.0F), 3);
-    }
-
-    @Unique
     private float[] calculateArmorColor(ItemStack armorStack) {
         float[] color = new float[]{1.0F, 1.0F, 1.0F};
-        if (armorStack.contains(DataComponentTypes.DYED_COLOR)) {
-            int colorInt = getLeatherColor(armorStack);
-            color[0] = (float)(colorInt >> 16 & 0xFF) / 255.0F;
-            color[1] = (float)(colorInt >>  8 & 0xFF) / 255.0F;
-            color[2] = (float)(colorInt        & 0xFF) / 255.0F;
+        int leatherColor = getLeatherColor(armorStack);
+        if (leatherColor != -1) {
+            color[0] = (float)(leatherColor >> 16 & 0xFF) / 255.0F;
+            color[1] = (float)(leatherColor >>  8 & 0xFF) / 255.0F;
+            color[2] = (float)(leatherColor        & 0xFF) / 255.0F;
         }
         return color;
     }
 
     @Unique
     private int getLeatherColor(ItemStack stack) {
-        DyedColorComponent dyed = stack.get(DataComponentTypes.DYED_COLOR);
-        return dyed != null ? dyed.rgb() : 10511680;
+        return azbd.morpher.render.RenderHelpers.getLeatherColor(stack);
     }
 
     @Unique
@@ -320,20 +397,7 @@ public abstract class ArmorRenderMixin {
 
     @Unique
     private MorphRenderer createRenderer() {
-        try {
-            EntityRendererFactory.Context context = new EntityRendererFactory.Context(
-                    client.getEntityRenderDispatcher(),
-                    client.getItemRenderer(),
-                    client.getBlockRenderManager(),
-                    client.getEntityRenderDispatcher().getHeldItemRenderer(),
-                    client.getResourceManager(),
-                    client.getEntityModelLoader(),
-                    client.textRenderer
-            );
-            return new MorphRenderer(context);
-        } catch (Exception e) {
-            return null;
-        }
+        return azbd.morpher.render.RenderHelpers.createRenderer();
     }
 
     @Unique
@@ -342,7 +406,9 @@ public abstract class ArmorRenderMixin {
 
         String id = material.getKey()
                 .map(k -> k.getValue().getPath())
-                .orElse("unknown");
+                .orElse(null);
+
+        if (id == null) return null;
 
         return switch (id) {
             case "leather"   -> "leather";
@@ -351,7 +417,7 @@ public abstract class ArmorRenderMixin {
             case "gold"      -> "gold";
             case "diamond"   -> "diamond";
             case "netherite" -> "netherite";
-            default          -> "unknown";
+            default          -> null;
         };
     }
 }

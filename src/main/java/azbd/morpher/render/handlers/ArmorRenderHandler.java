@@ -5,16 +5,16 @@ import azbd.morpher.model.ArmorModel;
 import azbd.morpher.morph.MorphData;
 import azbd.morpher.morph.MorphEntity;
 import azbd.morpher.render.MorphRenderer;
-import net.minecraft.client.MinecraftClient;
+import azbd.morpher.render.SkinResolver;
+import azbd.morpher.util.ResourceUtils;
+import net.minecraft.client.network.AbstractClientPlayerEntity;
 import net.minecraft.client.render.TexturedRenderLayers;
+import net.minecraft.client.util.SkinTextures;
 import net.minecraft.client.util.SpriteIdentifier;
 import net.minecraft.client.render.item.ItemRenderer;
-import net.minecraft.item.Item;
-import net.minecraft.item.Items;
 import net.minecraft.item.trim.ArmorTrim;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.component.DataComponentTypes;
-import net.minecraft.component.type.DyedColorComponent;
 import net.minecraft.client.render.RenderLayer;
 import net.minecraft.client.render.VertexConsumer;
 import net.minecraft.client.render.VertexConsumerProvider;
@@ -31,6 +31,8 @@ import software.bernie.geckolib.cache.object.GeoBone;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.IdentityHashMap;
+import java.util.Map;
 
 public class ArmorRenderHandler {
 
@@ -40,7 +42,6 @@ public class ArmorRenderHandler {
     private final ArmorModel legsArmor = new ArmorModel(EquipmentSlot.LEGS);
     private final ArmorModel feetArmor = new ArmorModel(EquipmentSlot.FEET);
     private final ArmorModel elytraModel = ArmorModel.createElytra();
-    private final ArmorModel layerModel = ArmorModel.createLayer();
 
     private final azbd.morpher.model.OverlayModel headOverlay = new azbd.morpher.model.OverlayModel();
     private final azbd.morpher.model.OverlayModel chestOverlay = new azbd.morpher.model.OverlayModel();
@@ -49,48 +50,11 @@ public class ArmorRenderHandler {
 
     private final ArmorAutoHandler autoHandler;
     private boolean isRendering = false;
+    private final Map<GeoBone, float[]> boneStates = new IdentityHashMap<>();
 
     public ArmorRenderHandler(MorphRenderer renderer) {
         this.renderer = renderer;
         this.autoHandler = new ArmorAutoHandler(renderer);
-    }
-
-    public void setLayerName(String layerName) {
-        this.layerModel.setLayerName(layerName);
-    }
-
-    public void renderLayer(MatrixStack matrices, MorphEntity entity,
-                            VertexConsumerProvider buffers, float partialTick,
-                            int light, int overlay) {
-        if (isRendering) return;
-
-        try {
-            Identifier modelId = this.layerModel.getModelResource(entity);
-            if (!exists(modelId)) return;
-
-            BakedGeoModel layerGeoModel = this.layerModel.getBakedModel(modelId);
-            Identifier textureId = this.layerModel.getTextureResource(entity);
-            RenderLayer renderLayer = RenderLayer.getEntityCutoutNoCull(textureId);
-            VertexConsumer vertexBuffer = buffers.getBuffer(renderLayer);
-
-            BakedGeoModel srcModel = renderer.getPlayerModel()
-                    .getBakedModel(renderer.getPlayerModel().getModelResource(entity));
-
-            saveAndReset(layerGeoModel.topLevelBones());
-            copyRootAnimations(srcModel, layerGeoModel.topLevelBones());
-
-            isRendering = true;
-            try {
-                renderer.renderDirectly(matrices, entity, layerGeoModel, renderLayer, buffers,
-                        vertexBuffer, false, partialTick, light, overlay, 0xFFFFFFFF);
-            } finally {
-                isRendering = false;
-            }
-
-            restoreSnapshot(layerGeoModel.topLevelBones());
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
     }
 
     public void renderAllArmor(MatrixStack matrices, MorphEntity entity,
@@ -115,45 +79,10 @@ public class ArmorRenderHandler {
         try {
             isRendering = true;
 
-            if (!headStack.isEmpty() && headStack.getItem() instanceof ArmorItem) {
-                Optional<ArmorModelRegistry.Entry> customArmor = ArmorModelRegistry.get(headStack);
-                if (customArmor.isPresent() && renderCustomArmorPiece(matrices, entity, buffers, partialTick, light, overlay, customArmor.get(), headStack)) {
-                } else if (headOverlay.hasOverlay() && headOverlay.modelExists(entity)) {
-                    renderOverlayPiece(matrices, entity, buffers, partialTick, light, overlay, headOverlay, headArmor, headStack);
-                } else if (!renderExternalArmorForSlot(matrices, renderer.getCurrentEntity(), entity, buffers, partialTick, light, overlay, headStack, EquipmentSlot.HEAD)) {
-                    renderArmor(matrices, entity, buffers, partialTick, light, overlay, headStack, headArmor);
-                }
-            }
-
-            if (!bodyStack.isEmpty() && bodyStack.getItem() instanceof ArmorItem) {
-                Optional<ArmorModelRegistry.Entry> customArmor = ArmorModelRegistry.get(bodyStack);
-                if (customArmor.isPresent() && renderCustomArmorPiece(matrices, entity, buffers, partialTick, light, overlay, customArmor.get(), bodyStack)) {
-                } else if (chestOverlay.hasOverlay() && chestOverlay.modelExists(entity)) {
-                    renderOverlayPiece(matrices, entity, buffers, partialTick, light, overlay, chestOverlay, chestArmor, bodyStack);
-                } else if (!renderExternalArmorForSlot(matrices, renderer.getCurrentEntity(), entity, buffers, partialTick, light, overlay, bodyStack, EquipmentSlot.CHEST)) {
-                    renderArmor(matrices, entity, buffers, partialTick, light, overlay, bodyStack, chestArmor);
-                }
-            }
-
-            if (!legsStack.isEmpty() && legsStack.getItem() instanceof ArmorItem) {
-                Optional<ArmorModelRegistry.Entry> customArmor = ArmorModelRegistry.get(legsStack);
-                if (customArmor.isPresent() && renderCustomArmorPiece(matrices, entity, buffers, partialTick, light, overlay, customArmor.get(), legsStack)) {
-                } else if (legsOverlay.hasOverlay() && legsOverlay.modelExists(entity)) {
-                    renderOverlayPiece(matrices, entity, buffers, partialTick, light, overlay, legsOverlay, legsArmor, legsStack);
-                } else if (!renderExternalArmorForSlot(matrices, renderer.getCurrentEntity(), entity, buffers, partialTick, light, overlay, legsStack, EquipmentSlot.LEGS)) {
-                    renderArmor(matrices, entity, buffers, partialTick, light, overlay, legsStack, legsArmor);
-                }
-            }
-
-            if (!feetStack.isEmpty() && feetStack.getItem() instanceof ArmorItem) {
-                Optional<ArmorModelRegistry.Entry> customArmor = ArmorModelRegistry.get(feetStack);
-                if (customArmor.isPresent() && renderCustomArmorPiece(matrices, entity, buffers, partialTick, light, overlay, customArmor.get(), feetStack)) {
-                } else if (feetOverlay.hasOverlay() && feetOverlay.modelExists(entity)) {
-                    renderOverlayPiece(matrices, entity, buffers, partialTick, light, overlay, feetOverlay, feetArmor, feetStack);
-                } else if (!renderExternalArmorForSlot(matrices, renderer.getCurrentEntity(), entity, buffers, partialTick, light, overlay, feetStack, EquipmentSlot.FEET)) {
-                    renderArmor(matrices, entity, buffers, partialTick, light, overlay, feetStack, feetArmor);
-                }
-            }
+            renderSlotPiece(matrices, entity, buffers, partialTick, light, overlay, player, headStack, EquipmentSlot.HEAD, headOverlay, headArmor);
+            renderSlotPiece(matrices, entity, buffers, partialTick, light, overlay, player, bodyStack, EquipmentSlot.CHEST, chestOverlay, chestArmor);
+            renderSlotPiece(matrices, entity, buffers, partialTick, light, overlay, player, legsStack, EquipmentSlot.LEGS, legsOverlay, legsArmor);
+            renderSlotPiece(matrices, entity, buffers, partialTick, light, overlay, player, feetStack, EquipmentSlot.FEET, feetOverlay, feetArmor);
 
             if (!bodyStack.isEmpty() && bodyStack.getItem() instanceof ElytraItem) {
                 renderElytra(matrices, entity, buffers, partialTick, light, overlay, elytraModel);
@@ -163,14 +92,60 @@ public class ArmorRenderHandler {
         }
     }
 
-    public void renderExtraLayers(MatrixStack matrices, MorphEntity entity,
-                                  VertexConsumerProvider buffers, float partialTick,
-                                  int light, int overlay) {
-        PlayerEntity player = renderer.getCurrentEntity();
-        if (player == null) return;
+    private void renderSlotPiece(MatrixStack matrices, MorphEntity entity,
+                                 VertexConsumerProvider buffers, float partialTick,
+                                 int light, int overlay, PlayerEntity player,
+                                 ItemStack armorStack, EquipmentSlot slot,
+                                 azbd.morpher.model.OverlayModel overlayModel,
+                                 ArmorModel vanillaFallback) {
+        if (armorStack == null || armorStack.isEmpty()) return;
+
+        Optional<ArmorModelRegistry.Entry> customArmor = ArmorModelRegistry.get(armorStack, slot);
+
+        if (overlayModel.hasOverlay() && overlayModel.modelExists(entity)) {
+            renderOverlayPiece(matrices, entity, buffers, partialTick, light, overlay,
+                    overlayModel, vanillaFallback, armorStack, customArmor.orElse(null), slot);
+            return;
+        }
+
+        if (customArmor.isPresent() && renderCustomArmorPiece(matrices, entity, buffers, partialTick, light, overlay, customArmor.get(), armorStack, slot)) {
+            return;
+        }
+
+        // NUEVO: armaduras de otros mods registradas con ArmorRenderer de Fabric (ej. mod "ruleta").
+        if (renderFabricArmorPiece(matrices, entity, buffers, light, player, armorStack, slot)) {
+            return;
+        }
+
+        if (renderExternalArmorForSlot(matrices, player, entity, buffers, partialTick, light, overlay, armorStack, slot)) {
+            return;
+        }
+
+        renderArmor(matrices, entity, buffers, partialTick, light, overlay, armorStack, vanillaFallback, slot);
+    }
+
+    /**
+     * Dibuja la pieza con el ArmorRenderer que otro mod registró en Fabric API.
+     * Devuelve false si el ítem no tiene renderer registrado (entonces sigue el flujo normal).
+     */
+    private boolean renderFabricArmorPiece(MatrixStack matrices, MorphEntity entity,
+                                           VertexConsumerProvider buffers, int light,
+                                           PlayerEntity player, ItemStack armorStack,
+                                           EquipmentSlot slot) {
+        if (!FabricArmorBridge.hasRenderer(armorStack)) return false;
+
         MorphData.PlayerMorphState state = MorphData.get(player);
-        renderExtraLayersInternal(matrices, entity, buffers, partialTick, light, overlay,
-            layerModel, state.layerName, isRendering, state);
+        BakedGeoModel src = renderer.getPlayerModel()
+                .getBakedModel(renderer.getPlayerModel().getModelResource(entity));
+
+        String path = SkinResolver.resolvePlayerModelPath(player, state);
+        boolean slim = "player_slim".equalsIgnoreCase(path)
+                || (!"player_wide".equalsIgnoreCase(path)
+                && player instanceof AbstractClientPlayerEntity clientPlayer
+                && clientPlayer.getSkinTextures().model() == SkinTextures.Model.SLIM);
+
+        return FabricArmorBridge.render(matrices, buffers, player, armorStack, slot,
+                light, src, slim, state.scale);
     }
 
     public boolean renderExternalArmorForSlot(MatrixStack matrices, PlayerEntity player, MorphEntity entity,
@@ -190,7 +165,7 @@ public class ArmorRenderHandler {
     private boolean renderCustomArmorPiece(MatrixStack matrices, MorphEntity entity,
                                            VertexConsumerProvider buffers, float partialTick,
                                            int light, int overlay, ArmorModelRegistry.Entry entry,
-                                           ItemStack armorStack) {
+                                           ItemStack armorStack, EquipmentSlot slot) {
         try {
             azbd.morpher.model.ArmorModelCreator model = new azbd.morpher.model.ArmorModelCreator(entry);
             Identifier modelId = model.getModelResource(entity);
@@ -200,37 +175,60 @@ public class ArmorRenderHandler {
             }
 
             BakedGeoModel bakedModel = model.getBakedModel(modelId);
+            if (bakedModel == null) return false;
+
             BakedGeoModel srcModel = renderer.getPlayerModel()
                     .getBakedModel(renderer.getPlayerModel().getModelResource(entity));
 
             saveAndReset(bakedModel.topLevelBones());
-            copyRootAnimations(srcModel, bakedModel.topLevelBones());
+            try {
+                copyRootAnimations(srcModel, bakedModel.topLevelBones());
+                applyBoneVisibilityForSlot(bakedModel, slot);
 
-            RenderLayer renderLayer = RenderLayer.getArmorCutoutNoCull(textureId);
-            VertexConsumer buffer = ItemRenderer.getArmorGlintConsumer(buffers, renderLayer, armorStack.hasGlint());
+                RenderLayer renderLayer = RenderLayer.getArmorCutoutNoCull(textureId);
+                VertexConsumer buffer = ItemRenderer.getArmorGlintConsumer(buffers, renderLayer, armorStack.hasGlint());
 
-            renderer.renderDirectly(matrices, entity, bakedModel, renderLayer, buffers,
-                    buffer, false, partialTick, light, overlay, 0xFFFFFFFF);
+                float r = 1.0F, g = 1.0F, b = 1.0F;
+                int leatherColor = getLeatherColor(armorStack);
+                if (leatherColor != -1) {
+                    r = (leatherColor >> 16 & 255) / 255.0F;
+                    g = (leatherColor >> 8 & 255) / 255.0F;
+                    b = (leatherColor & 255) / 255.0F;
+                }
 
-            restoreSnapshot(bakedModel.topLevelBones());
+                int packedColor = packRgb(r, g, b);
+
+                renderer.renderDirectly(matrices, entity, bakedModel, renderLayer, buffers,
+                        buffer, false, partialTick, light, overlay, packedColor);
+                renderArmorTrim(matrices, entity, buffers, partialTick, light, overlay, armorStack, slot, bakedModel);
+            } finally {
+                restoreSnapshot(bakedModel.topLevelBones());
+            }
             return true;
         } catch (Exception exception) {
-            System.err.println("[ArmorRenderHandler] Error rendering custom armor item.");
             return false;
         }
     }
 
     private void renderOverlayPiece(MatrixStack matrices, MorphEntity entity,
-                                   VertexConsumerProvider buffers, float partialTick,
-                                   int light, int overlay, azbd.morpher.model.OverlayModel overlayModel,
-                                   ArmorModel vanillaFallback, ItemStack armorStack) {
+                                    VertexConsumerProvider buffers, float partialTick,
+                                    int light, int overlay, azbd.morpher.model.OverlayModel overlayModel,
+                                    ArmorModel vanillaFallback, ItemStack armorStack,
+                                    ArmorModelRegistry.Entry customArmorEntry,
+                                    EquipmentSlot slot) {
         try {
             Identifier modelId = overlayModel.getModelResource(entity);
+            if (!exists(modelId)) return;
             BakedGeoModel bakedModel = overlayModel.getBakedModel(modelId);
+            if (bakedModel == null) return;
 
             Identifier textureId = overlayModel.getTextureResource(entity);
             if (textureId == null || !exists(textureId)) {
-                textureId = vanillaFallback.getTextureResource(entity);
+                if (customArmorEntry != null && exists(customArmorEntry.texture())) {
+                    textureId = customArmorEntry.texture();
+                } else {
+                    textureId = vanillaFallback.getTextureResource(entity);
+                }
             }
             if (textureId == null) return;
 
@@ -238,124 +236,123 @@ public class ArmorRenderHandler {
                     .getBakedModel(renderer.getPlayerModel().getModelResource(entity));
 
             saveAndReset(bakedModel.topLevelBones());
-            copyRootAnimations(srcModel, bakedModel.topLevelBones());
+            try {
+                copyRootAnimations(srcModel, bakedModel.topLevelBones());
+                applyBoneVisibilityForSlot(bakedModel, slot);
 
-            boolean hasFoil = armorStack.hasGlint();
-            RenderLayer renderLayer = RenderLayer.getArmorCutoutNoCull(textureId);
-            VertexConsumer buffer = ItemRenderer.getArmorGlintConsumer(buffers, renderLayer, hasFoil);
+                boolean hasFoil = armorStack.hasGlint();
+                RenderLayer renderLayer = RenderLayer.getArmorCutoutNoCull(textureId);
+                VertexConsumer buffer = ItemRenderer.getArmorGlintConsumer(buffers, renderLayer, hasFoil);
 
-            float r = 1.0F, g = 1.0F, b = 1.0F;
-            int leatherColor = getLeatherColor(armorStack);
-            if (leatherColor != -1) {
-                r = (leatherColor >> 16 & 255) / 255.0F;
-                g = (leatherColor >> 8 & 255) / 255.0F;
-                b = (leatherColor & 255) / 255.0F;
+                float r = 1.0F, g = 1.0F, b = 1.0F;
+                int leatherColor = getLeatherColor(armorStack);
+                if (leatherColor != -1) {
+                    r = (leatherColor >> 16 & 255) / 255.0F;
+                    g = (leatherColor >> 8 & 255) / 255.0F;
+                    b = (leatherColor & 255) / 255.0F;
+                }
+
+                int packedColor = packRgb(r, g, b);
+
+                renderer.renderDirectly(matrices, entity, bakedModel, renderLayer, buffers,
+                        buffer, false, partialTick, light, overlay, packedColor);
+                renderArmorTrim(matrices, entity, buffers, partialTick, light, overlay, armorStack, slot, bakedModel);
+            } finally {
+                restoreSnapshot(bakedModel.topLevelBones());
             }
-
-            int packedColor = (255 << 24)
-                    | ((int) (r * 255) << 16)
-                    | ((int) (g * 255) << 8)
-                    | (int) (b * 255);
-
-            renderer.renderDirectly(matrices, entity, bakedModel, renderLayer, buffers,
-                    buffer, false, partialTick, light, overlay, packedColor);
-            renderArmorTrim(matrices, entity, buffers, partialTick, light, overlay, armorStack, vanillaFallback, bakedModel);
-
-            restoreSnapshot(bakedModel.topLevelBones());
-
         } catch (Exception e) {
-            System.err.println("[ArmorRenderHandler] Error rendering overlay piece: " + overlayModel.getOverlayName());
         }
     }
 
     private void renderArmor(MatrixStack matrices, MorphEntity entity,
-                            VertexConsumerProvider buffers, float partialTick,
-                            int light, int overlay, ItemStack armorStack, ArmorModel model) {
+                             VertexConsumerProvider buffers, float partialTick,
+                             int light, int overlay, ItemStack armorStack,
+                             ArmorModel model, EquipmentSlot slot) {
         try {
             Identifier modelId = model.getModelResource(entity);
+            if (!exists(modelId)) return;
             BakedGeoModel bakedModel = model.getBakedModel(modelId);
-            Identifier textureId = model.getTextureResource(entity);
-            if (textureId == null) return;
+            if (bakedModel == null) return;
 
             BakedGeoModel srcModel = renderer.getPlayerModel()
                     .getBakedModel(renderer.getPlayerModel().getModelResource(entity));
 
             saveAndReset(bakedModel.topLevelBones());
-            copyRootAnimations(srcModel, bakedModel.topLevelBones());
+            try {
+                copyRootAnimations(srcModel, bakedModel.topLevelBones());
 
-            boolean hasFoil = armorStack.hasGlint();
-            RenderLayer renderLayer = RenderLayer.getArmorCutoutNoCull(textureId);
-            VertexConsumer vc = ItemRenderer.getArmorGlintConsumer(buffers, renderLayer, hasFoil);
+                java.util.List<Identifier> allLayers = ArmorModel.resolveAllLayerTextures(armorStack, slot);
+                if (allLayers.size() > 1) {
+                    renderArmorLayers(matrices, entity, buffers, partialTick, light, overlay,
+                            armorStack, bakedModel, allLayers);
+                } else {
+                    Identifier textureId = model.getTextureResource(entity);
+                    if (textureId != null) {
+                        boolean hasFoil = armorStack.hasGlint();
+                        RenderLayer renderLayer = RenderLayer.getArmorCutoutNoCull(textureId);
+                        VertexConsumer vc = ItemRenderer.getArmorGlintConsumer(buffers, renderLayer, hasFoil);
 
-            float r = 1.0F, g = 1.0F, b = 1.0F;
-            int leatherColor = getLeatherColor(armorStack);
-            if (leatherColor != -1) {
-                r = (leatherColor >> 16 & 255) / 255.0F;
-                g = (leatherColor >> 8 & 255) / 255.0F;
-                b = (leatherColor & 255) / 255.0F;
+                        float r = 1.0F, g = 1.0F, b = 1.0F;
+                        int leatherColor = getLeatherColor(armorStack);
+                        if (leatherColor != -1) {
+                            r = (leatherColor >> 16 & 255) / 255.0F;
+                            g = (leatherColor >> 8 & 255) / 255.0F;
+                            b = (leatherColor & 255) / 255.0F;
+                        }
+                        int packedColor = packRgb(r, g, b);
+
+                        renderer.renderDirectly(matrices, entity, bakedModel, renderLayer, buffers,
+                                vc, false, partialTick, light, overlay, packedColor);
+                    }
+                }
+                renderArmorTrim(matrices, entity, buffers, partialTick, light, overlay, armorStack, slot, bakedModel);
+            } finally {
+                restoreSnapshot(bakedModel.topLevelBones());
             }
+        } catch (Exception e) {
+            azbd.morpher.util.LogOnce.warn("armor-render-" + e.getClass().getName(), "[Morpher] Armor render failed.", e);
+        }
+    }
 
-            int packedColor = (255 << 24)
-                    | ((int) (r * 255) << 16)
-                    | ((int) (g * 255) << 8)
-                    | (int) (b * 255);
+    private void renderArmorLayers(MatrixStack matrices, MorphEntity entity,
+                                   VertexConsumerProvider buffers, float partialTick,
+                                   int light, int overlay, ItemStack armorStack,
+                                   BakedGeoModel bakedModel, java.util.List<Identifier> layerTextures) {
+        boolean first = true;
+        for (Identifier layerTex : layerTextures) {
+            RenderLayer renderLayer = RenderLayer.getArmorCutoutNoCull(layerTex);
+            VertexConsumer vc = ItemRenderer.getArmorGlintConsumer(buffers, renderLayer,
+                    first && armorStack.hasGlint());
+
+            int packedColor;
+            if (first) {
+                float r = 1.0F, g = 1.0F, b = 1.0F;
+                int leatherColor = getLeatherColor(armorStack);
+                if (leatherColor != -1) {
+                    r = (leatherColor >> 16 & 255) / 255.0F;
+                    g = (leatherColor >> 8 & 255) / 255.0F;
+                    b = (leatherColor & 255) / 255.0F;
+                }
+                packedColor = packRgb(r, g, b);
+            } else {
+                packedColor = 0xFFFFFFFF;
+            }
 
             renderer.renderDirectly(matrices, entity, bakedModel, renderLayer, buffers,
                     vc, false, partialTick, light, overlay, packedColor);
-            renderArmorTrim(matrices, entity, buffers, partialTick, light, overlay, armorStack, model, bakedModel);
-
-            restoreSnapshot(bakedModel.topLevelBones());
-
-        } catch (Exception e) {
-            e.printStackTrace();
+            first = false;
         }
-    }
-
-    private void renderExtraLayersInternal(MatrixStack matrices, MorphEntity entity,
-                                  VertexConsumerProvider buffers, float partialTick,
-                                  int light, int overlay, ArmorModel layerModel, String currentLayerName,
-                                  boolean isRendering, MorphData.PlayerMorphState state) {
-        if (state.extraLayers == null || state.extraLayers.isEmpty()) return;
-
-        for (int i = 0; i < state.extraLayers.size(); i++) {
-            MorphData.ExtraLayer extraLayer = state.extraLayers.get(i);
-            if (extraLayer.name.isEmpty() || extraLayer.name.equals("empty")) continue;
-
-            try {
-                layerModel.setLayerName(extraLayer.name);
-                Identifier modelId = layerModel.getModelResource(entity);
-                if (!exists(modelId)) continue;
-
-                BakedGeoModel layerGeoModel = layerModel.getBakedModel(modelId);
-
-                String texName = extraLayer.texture.isEmpty() ? extraLayer.name : extraLayer.texture;
-                Identifier textureId = Identifier.of("morpher", "textures/" + texName + ".png");
-                RenderLayer renderLayer = RenderLayer.getEntityCutoutNoCull(textureId);
-                VertexConsumer vertexBuffer = buffers.getBuffer(renderLayer);
-
-                BakedGeoModel srcModel = renderer.getPlayerModel().getBakedModel(renderer.getPlayerModel().getModelResource(entity));
-
-                saveAndReset(layerGeoModel.topLevelBones());
-                copyRootAnimations(srcModel, layerGeoModel.topLevelBones());
-
-                renderer.renderDirectly(matrices, entity, layerGeoModel, renderLayer, buffers,
-                        vertexBuffer, false, partialTick, light, overlay, 0xFFFFFFFF);
-
-                restoreSnapshot(layerGeoModel.topLevelBones());
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }
-
-        layerModel.setLayerName(currentLayerName);
     }
 
     private void renderElytra(MatrixStack matrices, MorphEntity entity,
-                             VertexConsumerProvider buffers, float partialTick,
-                             int light, int overlay, ArmorModel elytraModel) {
+                              VertexConsumerProvider buffers, float partialTick,
+                              int light, int overlay, ArmorModel elytraModel) {
         try {
             Identifier modelId = elytraModel.getModelResource(entity);
+            if (!exists(modelId)) return;
             BakedGeoModel elytraGeoModel = elytraModel.getBakedModel(modelId);
+            if (elytraGeoModel == null) return;
+
             Identifier textureId = elytraModel.getTextureResource(entity);
             RenderLayer renderLayer = elytraModel.getRenderType(entity, textureId);
             VertexConsumer buffer = buffers.getBuffer(renderLayer);
@@ -363,35 +360,37 @@ public class ArmorRenderHandler {
             BakedGeoModel srcModel = renderer.getPlayerModel().getBakedModel(renderer.getPlayerModel().getModelResource(entity));
 
             saveAndReset(elytraGeoModel.topLevelBones());
-            copyRootAnimations(srcModel, elytraGeoModel.topLevelBones());
+            try {
+                copyRootAnimations(srcModel, elytraGeoModel.topLevelBones());
 
-            PlayerEntity player = renderer.getCurrentEntity();
-            Optional<GeoBone> rightWing = getBoneFromModel(elytraGeoModel, "right_wing");
-            Optional<GeoBone> leftWing = getBoneFromModel(elytraGeoModel, "left_wing");
-            if (player != null && rightWing.isPresent() && leftWing.isPresent()) {
-                animateWings(rightWing.get(), leftWing.get(), player, partialTick);
+                PlayerEntity player = renderer.getCurrentEntity();
+                Optional<GeoBone> rightWing = getBoneFromModel(elytraGeoModel, "right_wing");
+                Optional<GeoBone> leftWing = getBoneFromModel(elytraGeoModel, "left_wing");
+                if (player != null && rightWing.isPresent() && leftWing.isPresent()) {
+                    animateWings(rightWing.get(), leftWing.get(), player, partialTick);
+                }
+
+                renderer.renderDirectly(matrices, entity, elytraGeoModel, renderLayer, buffers,
+                        buffer, false, partialTick, light, overlay, 0xFFFFFFFF);
+            } finally {
+                restoreSnapshot(elytraGeoModel.topLevelBones());
             }
-
-            renderer.renderDirectly(matrices, entity, elytraGeoModel, renderLayer, buffers,
-                    buffer, false, partialTick, light, overlay, 0xFFFFFFFF);
-
-            restoreSnapshot(elytraGeoModel.topLevelBones());
         } catch (Exception e) {
-            e.printStackTrace();
+            azbd.morpher.util.LogOnce.warn("elytra-render-" + e.getClass().getName(), "[Morpher] Elytra render failed.", e);
         }
     }
 
     private void renderArmorTrim(MatrixStack matrices, MorphEntity entity,
                                  VertexConsumerProvider buffers, float partialTick,
                                  int light, int overlay, ItemStack armorStack,
-                                 ArmorModel model, BakedGeoModel bakedModel) {
+                                 EquipmentSlot slot, BakedGeoModel bakedModel) {
         try {
             if (!(armorStack.getItem() instanceof ArmorItem armorItem)) return;
 
             ArmorTrim trim = armorStack.get(DataComponentTypes.TRIM);
             if (trim == null) return;
 
-            boolean leggings = model.getSlot() == EquipmentSlot.LEGS;
+            boolean leggings = slot == EquipmentSlot.LEGS;
             Identifier textureId = leggings
                     ? trim.getLeggingsModelId(armorItem.getMaterial())
                     : trim.getGenericModelId(armorItem.getMaterial());
@@ -407,6 +406,10 @@ public class ArmorRenderHandler {
             matrices.pop();
         } catch (Exception ignored) {
         }
+    }
+
+    private void applyBoneVisibilityForSlot(BakedGeoModel bakedModel, EquipmentSlot slot) {
+        GeoBoneUtils.applyVisibilityForSlot(bakedModel, slot, true);
     }
 
     private void animateWings(GeoBone rightWing, GeoBone leftWing, PlayerEntity player, float partialTick) {
@@ -430,130 +433,31 @@ public class ArmorRenderHandler {
         return model.getBone(name).filter(b -> b instanceof GeoBone).map(b -> (GeoBone) b);
     }
 
-    private Identifier getVanillaArmorTexture(ItemStack armorStack, EquipmentSlot slot) {
-        Item item = armorStack.getItem();
-        if (item == Items.TURTLE_HELMET) {
-            return Identifier.of("minecraft", "textures/models/armor/turtle_layer_1.png");
-        }
-        if (!(item instanceof ArmorItem)) return null;
-        ArmorItem armorItem = (ArmorItem) item;
-
-        String layer = (slot == EquipmentSlot.LEGS) ? "layer_2" : "layer_1";
-        String materialName = getVanillaMaterialName(armorItem);
-        if (materialName == null) return null;
-        return Identifier.of("minecraft", "textures/models/armor/" + materialName + "_" + layer + ".png");
-    }
-
-    private String getVanillaMaterialName(ArmorItem armorItem) {
-        String key = armorItem.getMaterial().value().equipSound().value().getId().getPath();
-        if (key.contains("leather")) return "leather";
-        if (key.contains("chainmail")) return "chainmail";
-        if (key.contains("iron")) return "iron";
-        if (key.contains("gold")) return "gold";
-        if (key.contains("diamond")) return "diamond";
-        if (key.contains("netherite")) return "netherite";
-        return null;
+    private static int packRgb(float r, float g, float b) {
+        return (255 << 24)
+                | ((int) (r * 255) << 16)
+                | ((int) (g * 255) << 8)
+                | (int) (b * 255);
     }
 
     private int getLeatherColor(ItemStack stack) {
-        if (stack.getItem() instanceof ArmorItem armorItem) {
-            String materialName = getVanillaMaterialName(armorItem);
-            if ("leather".equals(materialName)) {
-                DyedColorComponent dyed = stack.get(DataComponentTypes.DYED_COLOR);
-                return dyed != null ? dyed.rgb() : 10511680;
-            }
-        }
-        return -1;
+        return azbd.morpher.render.RenderHelpers.getLeatherColor(stack);
     }
 
     private boolean exists(Identifier id) {
-        try {
-            return MinecraftClient.getInstance().getResourceManager().getResource(id).isPresent();
-        } catch (Exception e) {
-            return false;
-        }
+        return ResourceUtils.isLoaded(id);
     }
 
     private void saveAndReset(List<? extends GeoBone> bones) {
-        for (GeoBone bone : bones) {
-            BoneState.save(bone);
-            var init = bone.getInitialSnapshot();
-            bone.setRotX(init.getRotX());
-            bone.setRotY(init.getRotY());
-            bone.setRotZ(init.getRotZ());
-            bone.markRotationAsChanged();
-            bone.setPosX(init.getOffsetX());
-            bone.setPosY(init.getOffsetY());
-            bone.setPosZ(init.getOffsetZ());
-            bone.markPositionAsChanged();
-            bone.setScaleX(init.getScaleX());
-            bone.setScaleY(init.getScaleY());
-            bone.setScaleZ(init.getScaleZ());
-            bone.markScaleAsChanged();
-            saveAndReset(bone.getChildBones());
-        }
+        GeoBoneUtils.saveAndReset(bones, boneStates, false);
     }
 
     private void restoreSnapshot(List<? extends GeoBone> bones) {
-        for (GeoBone bone : bones) {
-            BoneState.restore(bone);
-            restoreSnapshot(bone.getChildBones());
-        }
+        GeoBoneUtils.restore(bones, boneStates);
     }
 
     private void copyRootAnimations(BakedGeoModel src, List<? extends GeoBone> dstBones) {
-        for (GeoBone dst : dstBones) {
-            src.getBone(dst.getName()).ifPresent(srcBone -> {
-                dst.setPosX(srcBone.getPosX());
-                dst.setPosY(srcBone.getPosY());
-                dst.setPosZ(srcBone.getPosZ());
-                dst.setRotX(srcBone.getRotX());
-                dst.setRotY(srcBone.getRotY());
-                dst.setRotZ(srcBone.getRotZ());
-                dst.setScaleX(srcBone.getScaleX());
-                dst.setScaleY(srcBone.getScaleY());
-                dst.setScaleZ(srcBone.getScaleZ());
-                dst.setPivotX(srcBone.getPivotX());
-                dst.setPivotY(srcBone.getPivotY());
-                dst.setPivotZ(srcBone.getPivotZ());
-                dst.markRotationAsChanged();
-                dst.markPositionAsChanged();
-                dst.markScaleAsChanged();
-            });
-            copyRootAnimations(src, dst.getChildBones());
-        }
+        GeoBoneUtils.copyAnimations(src, dstBones);
     }
 
-    static final class BoneState {
-        private static final java.util.IdentityHashMap<GeoBone, float[]> MAP = new java.util.IdentityHashMap<>();
-
-        static void save(GeoBone bone) {
-            MAP.put(bone, new float[]{
-                    bone.getRotX(), bone.getRotY(), bone.getRotZ(),
-                    bone.getPosX(), bone.getPosY(), bone.getPosZ(),
-                    bone.getScaleX(), bone.getScaleY(), bone.getScaleZ(),
-                    bone.getPivotX(), bone.getPivotY(), bone.getPivotZ()
-            });
-        }
-
-        static void restore(GeoBone bone) {
-            float[] state = MAP.remove(bone);
-            if (state == null) return;
-            bone.setRotX(state[0]);
-            bone.setRotY(state[1]);
-            bone.setRotZ(state[2]);
-            bone.markRotationAsChanged();
-            bone.setPosX(state[3]);
-            bone.setPosY(state[4]);
-            bone.setPosZ(state[5]);
-            bone.markPositionAsChanged();
-            bone.setScaleX(state[6]);
-            bone.setScaleY(state[7]);
-            bone.setScaleZ(state[8]);
-            bone.markScaleAsChanged();
-            bone.setPivotX(state[9]);
-            bone.setPivotY(state[10]);
-            bone.setPivotZ(state[11]);
-        }
-    }
 }

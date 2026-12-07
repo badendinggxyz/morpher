@@ -169,7 +169,7 @@ public abstract class MixinAnimationProcessor<T extends GeoAnimatable> {
     }
 
     @Inject(method="tickAnimation", at=@At("HEAD"), cancellable=true)
-    public void onTickAnimationController(GeoAnimatable animatable, GeoModel<T> model, AnimatableManager<T> animatableManager, double animTime, AnimationState<T> state, boolean crashWhenCantFindBone, CallbackInfo ci) {
+    private void morpher$onTickAnimationController(GeoAnimatable animatable, GeoModel<T> model, AnimatableManager<T> animatableManager, double animTime, AnimationState<T> state, boolean crashWhenCantFindBone, CallbackInfo ci) {
         if (animatable instanceof MorphEntity morpherEntity) {
             this.customTickImpl(morpherEntity, (GeoModel<MorphEntity>) model, (AnimatableManager<MorphEntity>) animatableManager, animTime, (AnimationState<MorphEntity>) state, crashWhenCantFindBone);
             ci.cancel();

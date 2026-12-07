@@ -357,6 +357,11 @@
 					]
 				},
 				{
+					"name": "cape",
+					"parent": "body_upper",
+					"pivot": [0, 24, 2]
+				},
+				{
 					"name": "right_leg",
 					"parent": "waist",
 					"pivot": [-1.9, 12, 0]

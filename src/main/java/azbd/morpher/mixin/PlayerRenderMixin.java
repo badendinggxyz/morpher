@@ -22,8 +22,8 @@ public abstract class PlayerRenderMixin<T extends LivingEntity> {
             at = @At("HEAD"),
             cancellable = true
     )
-    public void onRender(T entity, float yaw, float partialTicks, MatrixStack matrices,
-                         VertexConsumerProvider buffers, int light, CallbackInfo ci) {
+    private void morpher$onRender(T entity, float yaw, float partialTicks, MatrixStack matrices,
+                                  VertexConsumerProvider buffers, int light, CallbackInfo ci) {
 
         if (!(entity instanceof AbstractClientPlayerEntity player)) {
             return;
@@ -59,9 +59,13 @@ public abstract class PlayerRenderMixin<T extends LivingEntity> {
         MorphEntity morphEntity = (MorphEntity) renderer.getAnimatable();
 
         if (morphEntity != null) {
-            morphEntity.setRenderer(renderer, player);
-            renderer.render(player, yaw, partialTicks, matrices, buffers, light);
-            ci.cancel();
+            try {
+                morphEntity.setRenderer(renderer, player);
+                renderer.render(player, yaw, partialTicks, matrices, buffers, light);
+                ci.cancel();
+            } catch (Throwable error) {
+                azbd.morpher.MorpherMod.LOGGER.warn("[Morpher] Custom player render failed; using vanilla renderer.", error);
+            }
         }
     }
 }

@@ -13,6 +13,22 @@ import net.minecraft.util.Identifier;
 import java.util.zip.CRC32;
 
 public class AssetReceiver {
+    private static final int MAX_ZIP_SIZE = 64 * 1024 * 1024;
+    private static volatile long loadedChecksum = -1L;
+
+    public record HashPayload(long checksum) implements CustomPayload {
+        public static final CustomPayload.Id<HashPayload> ID = new CustomPayload.Id<>(Identifier.of(MorpherMod.MOD_ID, "asset_hash"));
+        public static final PacketCodec<PacketByteBuf, HashPayload> CODEC = PacketCodec.of(
+                (value, buf) -> buf.writeLong(value.checksum()), buf -> new HashPayload(buf.readLong()));
+        @Override public CustomPayload.Id<HashPayload> getId() { return ID; }
+    }
+
+    public record SolicitarZipPayload() implements CustomPayload {
+        public static final CustomPayload.Id<SolicitarZipPayload> ID = new CustomPayload.Id<>(Identifier.of(MorpherMod.MOD_ID, "request_assets"));
+        public static final PacketCodec<PacketByteBuf, SolicitarZipPayload> CODEC = PacketCodec.of(
+                (value, buf) -> {}, buf -> new SolicitarZipPayload());
+        @Override public CustomPayload.Id<SolicitarZipPayload> getId() { return ID; }
+    }
 
     public record InicioPayload(int tamañoTotal, long checksum) implements CustomPayload {
         public static final CustomPayload.Id<InicioPayload> ID =
@@ -31,7 +47,7 @@ public class AssetReceiver {
         public static final PacketCodec<PacketByteBuf, FragmentoPayload> CODEC =
                 PacketCodec.of(
                         (value, buf) -> { buf.writeInt(value.indice()); buf.writeInt(value.datos().length); buf.writeBytes(value.datos()); },
-                        buf -> { int idx = buf.readInt(); int len = buf.readInt(); byte[] d = new byte[len]; buf.readBytes(d); return new FragmentoPayload(idx, d); }
+                        buf -> { int idx = buf.readInt(); int len = buf.readInt(); if (len < 0 || len > AssetServer.FRAGMENT_SIZE) throw new IllegalArgumentException("Invalid asset fragment length"); byte[] d = new byte[len]; buf.readBytes(d); return new FragmentoPayload(idx, d); }
                 );
         @Override public CustomPayload.Id<FragmentoPayload> getId() { return ID; }
     }
@@ -55,11 +71,8 @@ public class AssetReceiver {
         @Override public CustomPayload.Id<DescargaCompletaPayload> getId() { return ID; }
     }
 
-    public static final int TAMAÑO_FRAGMENTO = 32768;
-
     private static final Object LOCK           = new Object();
     private static byte[]  buffer              = null;
-    private static int     fragmentosRecibidos = 0;
     private static long    checksumEsperado    = 0L;
     private static boolean descargando         = false;
 
@@ -67,27 +80,48 @@ public class AssetReceiver {
         PayloadTypeRegistry.configurationS2C().register(InicioPayload.ID, InicioPayload.CODEC);
         PayloadTypeRegistry.configurationS2C().register(FragmentoPayload.ID, FragmentoPayload.CODEC);
         PayloadTypeRegistry.configurationS2C().register(FinPayload.ID, FinPayload.CODEC);
+        PayloadTypeRegistry.configurationS2C().register(HashPayload.ID, HashPayload.CODEC);
         PayloadTypeRegistry.configurationC2S().register(DescargaCompletaPayload.ID, DescargaCompletaPayload.CODEC);
+        PayloadTypeRegistry.configurationC2S().register(SolicitarZipPayload.ID, SolicitarZipPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(InicioPayload.ID,    InicioPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(FragmentoPayload.ID, FragmentoPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(FinPayload.ID,       FinPayload.CODEC);
+        PayloadTypeRegistry.playS2C().register(HashPayload.ID, HashPayload.CODEC);
         PayloadTypeRegistry.playC2S().register(DescargaCompletaPayload.ID, DescargaCompletaPayload.CODEC);
+        PayloadTypeRegistry.playC2S().register(SolicitarZipPayload.ID, SolicitarZipPayload.CODEC);
     }
 
     public static void register() {
+        ClientConfigurationNetworking.registerGlobalReceiver(HashPayload.ID, (payload, ctx) -> handleHash(payload, true));
         ClientConfigurationNetworking.registerGlobalReceiver(InicioPayload.ID, (payload, ctx) -> handleInicio(payload));
         ClientConfigurationNetworking.registerGlobalReceiver(FragmentoPayload.ID, (payload, ctx) -> handleFragmento(payload));
         ClientConfigurationNetworking.registerGlobalReceiver(FinPayload.ID, (payload, ctx) -> handleFin(payload, ctx.client(), true));
         ClientPlayNetworking.registerGlobalReceiver(InicioPayload.ID,    (payload, ctx) -> handleInicio(payload));
         ClientPlayNetworking.registerGlobalReceiver(FragmentoPayload.ID, (payload, ctx) -> handleFragmento(payload));
         ClientPlayNetworking.registerGlobalReceiver(FinPayload.ID,       (payload, ctx) -> handleFin(payload, ctx.client(), false));
+        ClientPlayNetworking.registerGlobalReceiver(HashPayload.ID, (payload, ctx) -> handleHash(payload, false));
+    }
+
+    private static void handleHash(HashPayload payload, boolean configurationPhase) {
+        if (loadedChecksum == payload.checksum()) {
+            confirmar(MinecraftClient.getInstance(), configurationPhase);
+        } else if (configurationPhase) {
+            ClientConfigurationNetworking.send(new SolicitarZipPayload());
+        } else {
+            ClientPlayNetworking.send(new SolicitarZipPayload());
+        }
     }
 
     private static void handleInicio(InicioPayload payload) {
         synchronized (LOCK) {
-            buffer              = new byte[payload.tamañoTotal()];
+            int total = payload.tamañoTotal();
+            if (total <= 0 || total > MAX_ZIP_SIZE) {
+                limpiarEstado();
+                MorpherMod.LOGGER.warn("[Morpher] Rejected asset archive size {}", total);
+                return;
+            }
+            buffer              = new byte[total];
             checksumEsperado    = payload.checksum();
-            fragmentosRecibidos = 0;
             descargando         = true;
         }
     }
@@ -95,26 +129,35 @@ public class AssetReceiver {
     private static void handleFragmento(FragmentoPayload payload) {
         synchronized (LOCK) {
             if (!descargando || buffer == null) return;
-            int offset = payload.indice() * TAMAÑO_FRAGMENTO;
-            if (offset + payload.datos().length <= buffer.length) {
+            int expectedFragments = (buffer.length + AssetServer.FRAGMENT_SIZE - 1) / AssetServer.FRAGMENT_SIZE;
+            if (payload.indice() < 0 || payload.indice() >= expectedFragments) return;
+            long offsetLong = (long) payload.indice() * AssetServer.FRAGMENT_SIZE;
+            int expectedLength = (int) Math.min(AssetServer.FRAGMENT_SIZE, buffer.length - offsetLong);
+            if (payload.datos().length == expectedLength && offsetLong + payload.datos().length <= buffer.length) {
+                int offset = (int) offsetLong;
                 System.arraycopy(payload.datos(), 0, buffer, offset, payload.datos().length);
-                fragmentosRecibidos++;
             }
         }
     }
 
     private static void handleFin(FinPayload payload, MinecraftClient client, boolean configurationPhase) {
         byte[] zipData;
+        long acceptedChecksum = payload.checksum();
         synchronized (LOCK) {
-            if (!descargando || buffer == null) return;
+            if (!descargando || buffer == null) {
+                confirmar(client, configurationPhase);
+                return;
+            }
 
             CRC32 crc = new CRC32();
             crc.update(buffer);
             long checksumCalculado = crc.getValue();
+            int expectedFragments = (buffer.length + AssetServer.FRAGMENT_SIZE - 1) / AssetServer.FRAGMENT_SIZE;
 
-            if (checksumCalculado != payload.checksum() || checksumCalculado != checksumEsperado) {
+            if (payload.totalFragmentos() != expectedFragments || checksumCalculado != payload.checksum() || checksumCalculado != checksumEsperado) {
                 MorpherMod.LOGGER.error("[Morpher] Checksum mismatch (calc={}, expected={})", checksumCalculado, checksumEsperado);
                 limpiarEstado();
+                confirmar(client, configurationPhase);
                 return;
             }
 
@@ -123,41 +166,47 @@ public class AssetReceiver {
         }
 
         try {
+            AssetLoader.clearResources();
+            loadedChecksum = -1L;
             AssetLoader.loadFromZip(zipData);
             client.execute(() -> {
-                azbd.morpher.morph.MorphCache.clearAll();
-                MinecraftClient.getInstance().reloadResources().thenRun(() ->
-                        client.execute(() -> {
-                            try {
-                                azbd.morpher.morph.MorphCache.clearAll();
-                                if (configurationPhase) {
-                                    ClientConfigurationNetworking.send(new DescargaCompletaPayload());
-                                } else {
-                                    ClientPlayNetworking.send(new DescargaCompletaPayload());
-                                }
-                            } catch (Exception e) {
-                                MorpherMod.LOGGER.warn("[Morpher] Could not confirm asset download.", e);
-                            }
-                        })
-                );
+                try {
+                    azbd.morpher.morph.MorphCache.clearAll();
+                    client.reloadResources().whenComplete((ok, error) -> client.execute(() -> {
+                        try {
+                            if (error != null) MorpherMod.LOGGER.error("[Morpher] Resource reload failed after asset download", error);
+                            else loadedChecksum = acceptedChecksum;
+                            azbd.morpher.morph.MorphCache.clearAll();
+                        } finally {
+                            confirmar(client, configurationPhase);
+                        }
+                    }));
+                } catch (Throwable error) {
+                    MorpherMod.LOGGER.error("[Morpher] Could not start resource reload", error);
+                    confirmar(client, configurationPhase);
+                }
             });
         } catch (Exception e) {
             MorpherMod.LOGGER.error("[Morpher] Error loading assets from zip", e);
+            confirmar(client, configurationPhase);
+        }
+    }
+
+    private static void confirmar(MinecraftClient client, boolean configurationPhase) {
+        try {
+            if (configurationPhase) ClientConfigurationNetworking.send(new DescargaCompletaPayload());
+            else ClientPlayNetworking.send(new DescargaCompletaPayload());
+        } catch (Exception e) {
+            MorpherMod.LOGGER.warn("[Morpher] Could not confirm asset download.", e);
         }
     }
 
     public static void limpiarEstado() {
         synchronized (LOCK) {
             buffer              = null;
-            fragmentosRecibidos = 0;
             checksumEsperado    = 0L;
             descargando         = false;
         }
     }
 
-    public static boolean estaDescargando() {
-        synchronized (LOCK) {
-            return descargando;
-        }
-    }
 }

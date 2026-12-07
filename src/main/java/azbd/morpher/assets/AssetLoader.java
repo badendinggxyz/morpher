@@ -13,6 +13,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 public class AssetLoader {
+    private static final int MAX_ENTRY_SIZE = 32 * 1024 * 1024;
 
     private static RuntimeResourcePack runtimePack;
     private static boolean initialized = false;
@@ -20,6 +21,7 @@ public class AssetLoader {
     public static void initialize() {
         if (initialized) return;
         runtimePack = RuntimeResourcePack.create(Identifier.of(MorpherMod.MOD_ID, "runtime"));
+        runtimePack.setAllowsDuplicateResource(true);
         initialized = true;
     }
 
@@ -29,7 +31,8 @@ public class AssetLoader {
 
     public static void clearResources() {
         if (runtimePack == null) return;
-        runtimePack = RuntimeResourcePack.create(Identifier.of(MorpherMod.MOD_ID, "runtime"));
+        runtimePack.clearResources();
+        runtimePack.setAllowsDuplicateResource(true);
     }
 
     public static void loadFromZip(byte[] zipData) throws IOException {
@@ -44,13 +47,16 @@ public class AssetLoader {
             String path = entry.getKey().replace('\\', '/');
             byte[] data = entry.getValue();
 
-            if (path.startsWith("assets/")) path = path.substring("assets/".length());
+            if (!path.startsWith("assets/morpher/")) continue;
+            path = path.substring("assets/".length());
 
             String[] parts = path.split("/", 2);
             if (parts.length < 2) continue;
 
             String namespace = parts[0].toLowerCase(java.util.Locale.ROOT).trim();
             String subPath   = parts[1].toLowerCase(java.util.Locale.ROOT).trim();
+            if (!namespace.equals("morpher") || !(subPath.startsWith("geo/") || subPath.startsWith("textures/") || subPath.startsWith("animations/"))) continue;
+            if (!(subPath.endsWith(".json") || subPath.endsWith(".png"))) continue;
 
             try {
                 Identifier id = Identifier.of(namespace, subPath);
@@ -61,28 +67,17 @@ public class AssetLoader {
         }
     }
 
-    public static void addTexture(String namespace, String path, byte[] data) {
-        if (runtimePack == null) return;
-        runtimePack.addAsset(Identifier.of(namespace, "textures/" + path), data);
-    }
-
-    public static void addModel(String namespace, String modelName, byte[] data) {
-        if (runtimePack == null) return;
-        runtimePack.addAsset(Identifier.of(namespace, "geo/" + modelName), data);
-    }
-
-    public static void addAnimation(String namespace, String animName, byte[] data) {
-        if (runtimePack == null) return;
-        runtimePack.addAsset(Identifier.of(namespace, "animations/" + animName), data);
-    }
-
     private static Map<String, byte[]> extractZip(byte[] zipData) throws IOException {
         Map<String, byte[]> files = new HashMap<>();
+        long totalExtracted = 0L;
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(zipData))) {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 if (entry.isDirectory()) { zip.closeEntry(); continue; }
-                files.put(entry.getName(), readAllBytes(zip));
+                byte[] data = readAllBytes(zip);
+                totalExtracted += data.length;
+                if (totalExtracted > 64L * 1024 * 1024) throw new IOException("Asset archive expands beyond size limit");
+                files.put(entry.getName(), data);
                 zip.closeEntry();
             }
         }
@@ -94,6 +89,7 @@ public class AssetLoader {
         byte[] chunk = new byte[8192];
         int bytesRead;
         while ((bytesRead = input.read(chunk, 0, chunk.length)) != -1) {
+            if (buffer.size() + bytesRead > MAX_ENTRY_SIZE) throw new IOException("Asset entry exceeds size limit");
             buffer.write(chunk, 0, bytesRead);
         }
         return buffer.toByteArray();

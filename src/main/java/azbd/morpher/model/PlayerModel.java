@@ -2,11 +2,11 @@ package azbd.morpher.model;
 
 import azbd.morpher.morph.MorphData;
 import azbd.morpher.morph.MorphEntity;
-import azbd.morpher.render.handlers.MorphMolang;
-import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.EntityPose;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.util.Identifier;
+import azbd.morpher.util.ResourceUtils;
+import software.bernie.geckolib.cache.object.BakedGeoModel;
 import software.bernie.geckolib.cache.object.GeoBone;
 import software.bernie.geckolib.constant.DataTickets;
 import software.bernie.geckolib.animation.AnimationState;
@@ -23,31 +23,55 @@ public class PlayerModel extends GeoModel<MorphEntity> {
     private String animPath  = DEFAULT_ANIM;
 
     public void updateModelPath(String path, MorphEntity entity) {
-        if (this.modelPath.equals(path)) return;
-        this.modelPath = path;
+        String clean = ResourceUtils.cleanModelPath(path);
+        if (clean.isEmpty()) clean = DEFAULT_MODEL;
+        if (this.modelPath.equals(clean)) return;
+        this.modelPath = clean;
         try {
-            this.getBakedModel(this.getModelResource(entity));
+            Identifier id = this.getModelResource(entity);
+            if (ResourceUtils.isLoaded(id)) {
+                this.getBakedModel(id);
+            }
         } catch (Exception ignored) {}
     }
 
     public void updateAnimPath(String path, MorphEntity entity, long instanceId) {
-        if (this.animPath.equals(path)) return;
-        this.animPath = path;
+        String clean = ResourceUtils.cleanAnimationPath(path);
+        if (clean.isEmpty()) clean = DEFAULT_ANIM;
+        if (this.animPath.equals(clean)) return;
+        this.animPath = clean;
         entity.resetArmAndPoseControllers(instanceId);
     }
 
     @Override
     public Identifier getModelResource(MorphEntity entity) {
-        Identifier id = Identifier.of("morpher", "geo/" + modelPath + ".geo.json");
-        if (exists(id)) return id;
+        String clean = ResourceUtils.cleanModelPath(modelPath);
+        if (clean.isEmpty()) clean = DEFAULT_MODEL;
+        Identifier id = ResourceUtils.safeIdentifier("morpher", "geo/" + clean + ".geo.json");
+        if (ResourceUtils.isLoaded(id)) return id;
         Identifier fallback = Identifier.of("morpher", "geo/player_wide.geo.json");
-        return exists(fallback) ? fallback : id;
+        return ResourceUtils.isLoaded(fallback) ? fallback : id;
     }
 
     @Override
     public Identifier getAnimationResource(MorphEntity entity) {
-        Identifier id = Identifier.of("morpher", "animations/" + animPath + ".animation.json");
-        return exists(id) ? id : Identifier.of("morpher", "animations/default.animation.json");
+        String clean = ResourceUtils.cleanAnimationPath(animPath);
+        if (clean.isEmpty()) clean = DEFAULT_ANIM;
+        Identifier id = ResourceUtils.safeIdentifier("morpher", "animations/" + clean + ".animation.json");
+        if (ResourceUtils.isLoaded(id)) return id;
+        return Identifier.of("morpher", "animations/default.animation.json");
+    }
+
+    @Override
+    public BakedGeoModel getBakedModel(Identifier location) {
+        try {
+            if (location != null && ResourceUtils.isLoaded(location)) {
+                BakedGeoModel baked = super.getBakedModel(location);
+                if (baked != null) return baked;
+            }
+        } catch (Throwable t) {
+        }
+        return super.getBakedModel(Identifier.of("morpher", "geo/player_wide.geo.json"));
     }
 
     @Override
@@ -61,9 +85,6 @@ public class PlayerModel extends GeoModel<MorphEntity> {
 
         PlayerEntity p = entity.getCurrentEntity();
         MorphData.PlayerMorphState morphState = MorphData.get(p);
-
-        float delta = MinecraftClient.getInstance().getRenderTickCounter().getTickDelta(true);
-        MorphMolang.updateForPlayer(p, delta);
 
         scaleBonesToDefault();
 
@@ -134,20 +155,20 @@ public class PlayerModel extends GeoModel<MorphEntity> {
                             AnimationState<?> state) {
         if (head == null) return;
         if (swimming || flying) {
-            headWithAnim(head, pitch, yaw);
+            rotateHeadFromSnapshot(head, pitch, yaw, true);
         } else if (!blend && !hasAnim(state)) {
             headDirect(head, pitch, yaw);
         } else {
-            headBlended(head, pitch, yaw);
+            rotateHeadFromSnapshot(head, pitch, yaw, false);
         }
     }
 
-    private void headWithAnim(GeoBone head, float pitch, float yaw) {
+    private void rotateHeadFromSnapshot(GeoBone head, float pitch, float yaw, boolean resetRoll) {
         float baseX = head.getInitialSnapshot().getRotX();
         float baseY = head.getInitialSnapshot().getRotY();
         head.setRotX(baseX + pitch);
         head.setRotY(baseY + yaw);
-        head.setRotZ(0.0f);
+        if (resetRoll) head.setRotZ(0.0f);
         head.markRotationAsChanged();
     }
 
@@ -158,24 +179,8 @@ public class PlayerModel extends GeoModel<MorphEntity> {
         head.markRotationAsChanged();
     }
 
-    private void headBlended(GeoBone head, float pitch, float yaw) {
-        float baseX = head.getInitialSnapshot().getRotX();
-        float baseY = head.getInitialSnapshot().getRotY();
-        head.setRotX(baseX + pitch);
-        head.setRotY(baseY + yaw);
-        head.markRotationAsChanged();
-    }
-
     private boolean hasAnim(AnimationState<?> state) {
         return state.getController() != null &&
                 state.getController().getCurrentAnimation() != null;
-    }
-
-    private boolean exists(Identifier id) {
-        try {
-            return MinecraftClient.getInstance().getResourceManager().getResource(id).isPresent();
-        } catch (Exception e) {
-            return false;
-        }
     }
 }

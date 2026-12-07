@@ -31,26 +31,10 @@ public class MorphCache {
     }
 
     private static MorphRenderer createRenderer() {
-        MinecraftClient mc = MinecraftClient.getInstance();
-
-        EntityRendererFactory.Context context = new EntityRendererFactory.Context(
-                mc.getEntityRenderDispatcher(),
-                mc.getItemRenderer(),
-                mc.getBlockRenderManager(),
-                mc.getEntityRenderDispatcher().getHeldItemRenderer(),
-                mc.getResourceManager(),
-                mc.getEntityModelLoader(),
-                mc.textRenderer
-        );
-
-        return new MorphRenderer(context);
+        return azbd.morpher.render.RenderHelpers.createRenderer();
     }
 
     public static void clearAll() {
         renderers.clear();
-    }
-
-    public static int getActiveCount() {
-        return renderers.size();
     }
 }

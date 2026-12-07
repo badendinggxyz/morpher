@@ -7,20 +7,20 @@ import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.*;
 import net.minecraft.util.Arm;
 import net.minecraft.util.Hand;
-import net.minecraft.util.UseAction;
 import net.minecraft.util.math.MathHelper;
 import software.bernie.geckolib.loading.math.MathParser;
 import software.bernie.geckolib.loading.math.MolangQueries;
 import software.bernie.geckolib.loading.math.value.Variable;
 import azbd.morpher.morph.MorphEntity;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class MorphMolang {
 
-    private static final Map<PlayerEntity, Map<String, Double>> actorVariables = new WeakHashMap<>();
+    private static final Map<PlayerEntity, double[]> actorVariables = new WeakHashMap<>();
+    private static final Map<String, Integer> variableIndices = new ConcurrentHashMap<>();
 
     public static void initialize() {
         reg("query.ground_speed",        0.0);
@@ -52,13 +52,6 @@ public class MorphMolang {
         reg("query.moon_phase",          0.0);
         reg("query.distance_from_camera",0.0);
         reg("query.actor_count",         0.0);
-    }
-
-    public static void tick() {
-        MinecraftClient mc = MinecraftClient.getInstance();
-        if (mc.player == null || mc.world == null) return;
-        float delta = mc.getRenderTickCounter().getTickDelta(false);
-        apply(mc.player, delta, mc);
     }
 
     public static void updateForPlayer(PlayerEntity player, float delta) {
@@ -162,19 +155,23 @@ public class MorphMolang {
     }
 
     private static void reg(String name, double def) {
+        variableIndices.computeIfAbsent(name, ignored -> variableIndices.size());
         MathParser.registerVariable(new Variable(name, def));
 
         MolangQueries.setActorVariable(name, actor -> {
             if (actor.animatable() instanceof MorphEntity me && me.currentPlayer != null) {
-                Map<String, Double> vars = actorVariables.get(me.currentPlayer);
-                if (vars != null) return vars.getOrDefault(name, 0.0);
+                double[] vars = actorVariables.get(me.currentPlayer);
+                Integer index = variableIndices.get(name);
+                if (vars != null && index != null && index < vars.length) return vars[index];
             }
             return 0.0;
         });
     }
 
     private static void set(PlayerEntity p, String name, float value) {
-        double d = value;
-        actorVariables.computeIfAbsent(p, k -> new HashMap<>()).put(name, d);
+        Integer index = variableIndices.get(name);
+        if (index == null) return;
+        double[] values = actorVariables.computeIfAbsent(p, k -> new double[variableIndices.size()]);
+        values[index] = value;
     }
 }

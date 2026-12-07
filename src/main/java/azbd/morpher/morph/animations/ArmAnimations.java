@@ -58,15 +58,13 @@ public class ArmAnimations {
 
             if (me.animationPath == null || me.animationPath.isEmpty()) return PlayState.STOP;
 
-            if (!me.currentAnimation.equals("empty")) {
+            if (MorphData.get(player).isForcedEmoteMode() && !me.currentAnimation.equals("empty")) {
                 return PlayState.STOP;
             }
 
             if (player.isSleeping()) {
                 return PlayState.STOP;
             }
-
-            MorphData.PlayerMorphState data = MorphData.get(player);
 
             Arm mainArm = player.getMainArm();
             Hand thisHand;
@@ -86,54 +84,75 @@ public class ArmAnimations {
             Item item = itemStack.getItem();
             UseAction useAction = itemStack.getUseAction();
 
+            String armSuffix = (arm == Arm.RIGHT) ? "rightArm" : "leftArm";
+
             if (usingThisHand) {
                 if (item instanceof TridentItem && player.getItemUseTime() > 10) {
-                    as.getController().setAnimationSpeed(1.0);
-                    return as.setAndContinue(trident);
+                    if (me.hasAnimation("trident_" + armSuffix)) {
+                        as.getController().setAnimationSpeed(1.0);
+                        return as.setAndContinue(trident);
+                    }
                 }
 
                 if (item instanceof BowItem) {
-                    as.getController().setAnimationSpeed(1.0);
-                    return as.setAndContinue(bow);
+                    if (me.hasAnimation("bow_" + armSuffix)) {
+                        as.getController().setAnimationSpeed(1.0);
+                        return as.setAndContinue(bow);
+                    }
                 }
 
                 if (item instanceof CrossbowItem) {
                     as.getController().setAnimationSpeed(1.0);
-                    if (player.getItemUseTime() > 0) {
+                    if (player.getItemUseTime() > 0 && me.hasAnimation("crossbow_charge_" + armSuffix)) {
                         return as.setAndContinue(crossbowCharge);
                     }
-                    return as.setAndContinue(crossbow);
+                    if (me.hasAnimation("crossbow_" + armSuffix)) {
+                        return as.setAndContinue(crossbow);
+                    }
                 }
 
                 if (item instanceof ShieldItem) {
-                    as.getController().setAnimationSpeed(1.0);
-                    return as.setAndContinue(shield);
+                    if (me.hasAnimation("shield_" + armSuffix)) {
+                        as.getController().setAnimationSpeed(1.0);
+                        return as.setAndContinue(shield);
+                    }
                 }
 
                 if (itemStack.isOf(Items.SPYGLASS)) {
-                    as.getController().setAnimationSpeed(1.0);
-                    return as.setAndContinue(spyglass);
+                    if (me.hasAnimation("spyglass_" + armSuffix)) {
+                        as.getController().setAnimationSpeed(1.0);
+                        return as.setAndContinue(spyglass);
+                    }
                 }
 
                 if (item instanceof BrushItem) {
-                    as.getController().setAnimationSpeed(1.0);
-                    return as.setAndContinue(brush);
+                    if (me.hasAnimation("brush_" + armSuffix)) {
+                        as.getController().setAnimationSpeed(1.0);
+                        return as.setAndContinue(brush);
+                    }
                 }
 
                 if (item instanceof GoatHornItem) {
-                    as.getController().setAnimationSpeed(1.0);
-                    return as.setAndContinue(horn);
+                    if (me.hasAnimation("goat_horn_" + armSuffix)) {
+                        as.getController().setAnimationSpeed(1.0);
+                        return as.setAndContinue(horn);
+                    }
                 }
-
             }
 
             if (item instanceof CrossbowItem && CrossbowItem.isCharged(itemStack)) {
-                as.getController().setAnimationSpeed(1.0);
-                return as.setAndContinue(crossbow);
+                if (me.hasAnimation("crossbow_" + armSuffix)) {
+                    as.getController().setAnimationSpeed(1.0);
+                    return as.setAndContinue(crossbow);
+                }
             }
 
-            as.getController().setAnimationSpeed(1.0);
-            return as.setAndContinue(itemAnimation);
+            if (me.hasAnimation("item_" + armSuffix)) {
+                as.getController().setAnimationSpeed(1.0);
+                return as.setAndContinue(itemAnimation);
+            }
+
+            return PlayState.STOP;
         });
     }
 }

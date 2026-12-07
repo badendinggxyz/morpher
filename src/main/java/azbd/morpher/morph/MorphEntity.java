@@ -16,15 +16,20 @@ import software.bernie.geckolib.animation.AnimatableManager;
 import software.bernie.geckolib.animation.AnimationController;
 import software.bernie.geckolib.util.GeckoLibUtil;
 
+import software.bernie.geckolib.cache.GeckoLibCache;
+import software.bernie.geckolib.loading.object.BakedAnimations;
+import net.minecraft.util.Identifier;
+import java.util.List;
+import java.util.Map;
+
 public class MorphEntity extends LivingEntity implements GeoReplacedEntity {
+    private static final java.util.concurrent.ConcurrentMap<String, java.util.concurrent.ConcurrentMap<String, Boolean>> ANIMATION_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final AnimatableInstanceCache animationCache = GeckoLibUtil.createInstanceCache(this);
 
     public MorphRenderer renderer;
     public String modelPath;
-    public String texturePath;
     public String animationPath;
-    public String textureLayer;
     public String layerName;
     public PlayerEntity currentPlayer;
     public AnimationController<MorphEntity> emoteController;
@@ -32,22 +37,14 @@ public class MorphEntity extends LivingEntity implements GeoReplacedEntity {
     public AnimationController<MorphEntity> poseController;
     public AnimationController<MorphEntity> rightArmController;
     public AnimationController<MorphEntity> leftArmController;
-    public AnimationController<MorphEntity> groundMovementController;
+    public AnimationController<MorphEntity> globalIdleController;
 
     public String currentAnimation = "empty";
     public String currentEmote = "undefined";
-
-    private boolean emoteForced = false;
-
-    public boolean isEmoteForced()              { return emoteForced; }
-    public void setEmoteForced(boolean forced)  { this.emoteForced = forced; }
+    private long finishedEmoteTriggerId = Long.MIN_VALUE;
 
     public MorphEntity() {
         super(EntityType.PLAYER, (World) null);
-        initializeAnimations();
-    }
-
-    private void initializeAnimations() {
     }
 
     @Override
@@ -90,11 +87,11 @@ public class MorphEntity extends LivingEntity implements GeoReplacedEntity {
         this.combatAnimations = new CombatAnimations(this);
         this.combatAnimations.registerController(controllers);
 
-        this.groundMovementController = SpecialPoseAnimations.register(this);
-        controllers.add(this.groundMovementController);
-
         this.poseController = MovementAnimations.register(this);
         controllers.add(this.poseController);
+
+        this.globalIdleController = GlobalIdleAnimations.register(this);
+        controllers.add(this.globalIdleController);
 
         this.rightArmController = ArmAnimations.registerRight(this);
         controllers.add(this.rightArmController);
@@ -114,6 +111,7 @@ public class MorphEntity extends LivingEntity implements GeoReplacedEntity {
 
         String requestedAnim = data.forcedEmote;
         boolean loopMode = data.loopEmote;
+        if (!loopMode && data.emoteTriggerId == finishedEmoteTriggerId) return software.bernie.geckolib.animation.PlayState.STOP;
 
         if (requestedAnim == null || requestedAnim.isEmpty() || requestedAnim.equals("empty")) {
             if (!this.currentAnimation.equals("empty")) {
@@ -138,14 +136,10 @@ public class MorphEntity extends LivingEntity implements GeoReplacedEntity {
         }
 
         if (!loopMode && controller.hasAnimationFinished()) {
+            finishedEmoteTriggerId = data.emoteTriggerId;
             this.currentAnimation = "empty";
             this.currentEmote = "undefined";
-            data.forcedEmote = "empty";
             resetArmAndPoseControllers();
-            if (!player.getWorld().isClient() && player instanceof net.minecraft.server.network.ServerPlayerEntity serverPlayer) {
-                MorphData.SyncPayload payload = new MorphData.SyncPayload(serverPlayer.getUuid(), data.toNbt());
-                net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.send(serverPlayer, payload);
-            }
             return software.bernie.geckolib.animation.PlayState.STOP;
         }
 
@@ -159,7 +153,7 @@ public class MorphEntity extends LivingEntity implements GeoReplacedEntity {
 
     @Override
     public Iterable<ItemStack> getArmorItems() {
-        return null;
+        return List.of();
     }
 
     @Override
@@ -172,7 +166,7 @@ public class MorphEntity extends LivingEntity implements GeoReplacedEntity {
 
     @Override
     public Arm getMainArm() {
-        return null;
+        return Arm.RIGHT;
     }
 
     public void resetArmAndPoseControllers(long id) {
@@ -190,19 +184,48 @@ public class MorphEntity extends LivingEntity implements GeoReplacedEntity {
         }
     }
 
-    private void forceReset(software.bernie.geckolib.animation.AnimationController<?> ctrl) {
-        if (ctrl != null) ctrl.forceAnimationReset();
-    }
-
     public String getModelPath()             { return this.modelPath; }
     public void setModelPath(String path)    { this.modelPath = path; }
-
-    public String getTexturePath()           { return this.texturePath; }
-    public void setTexturePath(String path)  { this.texturePath = path; }
 
     public String getAnimationPath()             { return this.animationPath; }
     public void setAnimationPath(String path)    { this.animationPath = path; }
 
     public String getLayerName()             { return this.layerName; }
     public void setLayerName(String name)    { this.layerName = name; }
+
+    public boolean hasAnimation(String animName) {
+        if (animName == null || animName.isEmpty()) return false;
+        String pathKey = this.animationPath == null ? "" : this.animationPath;
+        java.util.concurrent.ConcurrentMap<String, Boolean> pathCache = ANIMATION_CACHE.computeIfAbsent(pathKey, ignored -> new java.util.concurrent.ConcurrentHashMap<>());
+        Boolean cached = pathCache.get(animName);
+        if (cached != null) return cached;
+        try {
+            Map<Identifier, BakedAnimations> map = GeckoLibCache.getBakedAnimations();
+            if (map == null || map.isEmpty()) {
+                pathCache.put(animName, false);
+                return false;
+            }
+
+            String path = (this.animationPath == null || this.animationPath.isEmpty())
+                    ? "default" : this.animationPath;
+            if (path.endsWith(".animation.json")) {
+                path = path.substring(0, path.length() - ".animation.json".length());
+            } else if (path.endsWith(".json")) {
+                path = path.substring(0, path.length() - ".json".length());
+            }
+            Identifier id = Identifier.of("morpher", "animations/" + path + ".animation.json");
+            BakedAnimations baked = map.get(id);
+            if (baked == null) {
+                id = Identifier.of("morpher", "animations/default.animation.json");
+                baked = map.get(id);
+            }
+            boolean found = baked != null && baked.getAnimation(animName) != null;
+            pathCache.put(animName, found);
+            return found;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static void clearAnimationCache() { ANIMATION_CACHE.clear(); }
 }

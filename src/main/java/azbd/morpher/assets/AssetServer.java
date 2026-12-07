@@ -21,33 +21,31 @@ public class AssetServer {
 
     public static final int FRAGMENT_SIZE = 32768;
 
-    private static byte[] zipCache      = null;
-    private static long   checksumCache = 0L;
+    private static volatile byte[] zipCache      = null;
+    private static volatile long   checksumCache = 0L;
     private static boolean receiverRegistered = false;
 
     private static final Path DATA_DIR = Path.of("morpher");
 
+    private static synchronized void ensureZip() throws IOException {
+        if (zipCache == null) {
+            byte[] built = buildZip();
+            long csum = 0L;
+            if (built.length > 0) {
+                CRC32 crc = new CRC32();
+                crc.update(built);
+                csum = crc.getValue();
+            }
+            checksumCache = csum;
+            zipCache = built;
+        }
+    }
+
     public static void sendToPlayer(ServerPlayerEntity player) {
         try {
             ensureDirectories();
-            if (!Files.exists(DATA_DIR)) {
-                MorpherMod.LOGGER.warn("[Morpher] Data folder not found: {}", DATA_DIR.toAbsolutePath());
-                MorphData.handlePlayerJoin(player);
-                return;
-            }
-
-            if (zipCache == null) {
-                zipCache = buildZip();
-                if (zipCache.length == 0) {
-                    MorphData.handlePlayerJoin(player);
-                    return;
-                }
-                CRC32 crc = new CRC32();
-                crc.update(zipCache);
-                checksumCache = crc.getValue();
-            }
-
-            sendZip(player, zipCache, checksumCache);
+            ensureZip();
+            sendPayload(player, new AssetReceiver.HashPayload(checksumCache));
 
         } catch (Exception e) {
             MorpherMod.LOGGER.error("[Morpher] Error sending assets to {}", player.getName().getString(), e);
@@ -57,29 +55,37 @@ public class AssetServer {
     public static void sendToHandler(ServerConfigurationNetworkHandler handler) {
         try {
             ensureDirectories();
-            if (zipCache == null) {
-                zipCache = buildZip();
-                CRC32 crc = new CRC32();
-                crc.update(zipCache);
-                checksumCache = crc.getValue();
-            }
-
-            int totalFragments = (int) Math.ceil((double) zipCache.length / FRAGMENT_SIZE);
-            ServerConfigurationNetworking.send(handler, new AssetReceiver.InicioPayload(zipCache.length, checksumCache));
-            for (int i = 0; i < totalFragments; i++) {
-                int offset = i * FRAGMENT_SIZE;
-                int length = Math.min(FRAGMENT_SIZE, zipCache.length - offset);
-                byte[] fragment = new byte[length];
-                System.arraycopy(zipCache, offset, fragment, 0, length);
-                ServerConfigurationNetworking.send(handler, new AssetReceiver.FragmentoPayload(i, fragment));
-            }
-            ServerConfigurationNetworking.send(handler, new AssetReceiver.FinPayload(totalFragments, checksumCache));
+            ensureZip();
+            ServerConfigurationNetworking.send(handler, new AssetReceiver.HashPayload(checksumCache));
         } catch (Exception e) {
             MorpherMod.LOGGER.error("[Morpher] Could not send configuration assets.", e);
         }
     }
 
-    public static void invalidateCache() {
+    private static void sendZipToHandler(ServerConfigurationNetworkHandler handler) {
+        try {
+            ensureZip();
+            sendConfigurationZip(handler, zipCache, checksumCache);
+        } catch (Exception e) {
+            MorpherMod.LOGGER.error("[Morpher] Could not send requested configuration assets.", e);
+        }
+    }
+
+    private static void sendConfigurationZip(ServerConfigurationNetworkHandler handler, byte[] zip, long checksum) {
+        if (zip == null) return;
+        int totalFragments = (int) Math.ceil((double) zip.length / FRAGMENT_SIZE);
+        ServerConfigurationNetworking.send(handler, new AssetReceiver.InicioPayload(zip.length, checksum));
+        for (int i = 0; i < totalFragments; i++) {
+            int offset = i * FRAGMENT_SIZE;
+            int length = Math.min(FRAGMENT_SIZE, zip.length - offset);
+            byte[] fragment = new byte[length];
+            System.arraycopy(zip, offset, fragment, 0, length);
+            ServerConfigurationNetworking.send(handler, new AssetReceiver.FragmentoPayload(i, fragment));
+        }
+        ServerConfigurationNetworking.send(handler, new AssetReceiver.FinPayload(totalFragments, checksum));
+    }
+
+    public static synchronized void invalidateCache() {
         zipCache      = null;
         checksumCache = 0L;
     }
@@ -91,15 +97,26 @@ public class AssetServer {
         if (receiverRegistered) return;
         receiverRegistered = true;
 
+        ServerConfigurationNetworking.registerGlobalReceiver(AssetReceiver.SolicitarZipPayload.ID,
+                (payload, context) -> context.server().execute(() -> sendZipToHandler(context.networkHandler())));
+        ServerPlayNetworking.registerGlobalReceiver(AssetReceiver.SolicitarZipPayload.ID,
+                (payload, context) -> context.server().execute(() -> {
+                    ServerPlayerEntity player = context.player();
+                    if (player != null && !player.isDisconnected()) sendZip(player, zipCache, checksumCache);
+                }));
+
         ServerPlayNetworking.registerGlobalReceiver(
                 AssetReceiver.DescargaCompletaPayload.ID,
                 (payload, context) ->
                         context.server().execute(() -> {
                             ServerPlayerEntity player = context.player();
                             if (player != null && !player.isDisconnected()) {
-                                MorphData.handlePlayerJoin(player);
-                                MorphData.reapplyActiveOverlay(player);
-                                MorphData.refreshModel(player);
+                                MorphData.PlayerMorphState state = MorphData.get(player);
+                                if (state != null) {
+                                    state.sync(player);
+                                    MorphData.syncAllPlayersInWorld(player);
+                                    MorphData.refreshModel(player);
+                                }
                             }
                         })
         );
@@ -127,7 +144,6 @@ public class AssetServer {
             addDir(zip, DATA_DIR.resolve("textures"),   "assets/morpher/textures");
             addDir(zip, DATA_DIR.resolve("geo"),        "assets/morpher/geo");
             addDir(zip, DATA_DIR.resolve("animations"), "assets/morpher/animations");
-            addDir(zip, DATA_DIR.resolve("overlays"),   "assets/morpher/overlays");
         }
         return out.toByteArray();
     }

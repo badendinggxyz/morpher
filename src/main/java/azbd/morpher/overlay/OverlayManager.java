@@ -4,7 +4,8 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import azbd.morpher.MorpherMod;
 
-import java.io.FileReader;
+import java.io.BufferedReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -17,7 +18,7 @@ public class OverlayManager {
     private static final Path DATA_DIR    = Path.of("morpher");
     private static final Path OVERLAYS_DIR = DATA_DIR.resolve("overlays");
 
-    private static final Map<String, CharacterOverlay> overlays = new LinkedHashMap<>();
+    private static volatile Map<String, CharacterOverlay> overlays = new LinkedHashMap<>();
 
     public static void initialize() {
         ensureFolderStructure();
@@ -56,36 +57,36 @@ public class OverlayManager {
         overlay.model = "player_wide";
         overlay.texture = "";
         overlay.animation = "default";
-        overlay.emote_mode = "additive";
         overlay.layer = new CharacterOverlay.LayerDef();
         overlay.layer.enabled = false;
         overlay.equipment = new CharacterOverlay.Equipment();
 
         try {
-            Files.writeString(example, GSON.toJson(overlay));
+            Files.writeString(example, GSON.toJson(overlay), StandardCharsets.UTF_8);
         } catch (Exception e) {
             MorpherMod.LOGGER.error("[Morpher] No se pudo crear el overlay de ejemplo en {}.", example, e);
         }
     }
 
     public static void reload() {
-        overlays.clear();
-
         if (!Files.exists(OVERLAYS_DIR)) {
             ensureFolderStructure();
+            overlays = new LinkedHashMap<>();
             return;
         }
 
+        Map<String, CharacterOverlay> newOverlays = new LinkedHashMap<>();
         try (Stream<Path> files = Files.walk(OVERLAYS_DIR)) {
             files.filter(p -> p.toString().endsWith(".json"))
-                    .forEach(OverlayManager::loadFile);
+                    .forEach(p -> loadFile(p, newOverlays));
         } catch (Exception e) {
             MorpherMod.LOGGER.error("[Morpher] No se pudieron recargar los overlays.", e);
         }
+        overlays = newOverlays;
     }
 
-    private static void loadFile(Path path) {
-        try (FileReader reader = new FileReader(path.toFile())) {
+    private static void loadFile(Path path, Map<String, CharacterOverlay> targetMap) {
+        try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
             String relative = OVERLAYS_DIR.relativize(path)
                     .toString()
                     .replace('\\', '/')
@@ -93,7 +94,7 @@ public class OverlayManager {
 
             CharacterOverlay overlay = GSON.fromJson(reader, CharacterOverlay.class);
             if (overlay != null) {
-                overlays.put(relative, overlay);
+                targetMap.put(relative, overlay);
             }
         } catch (Exception e) {
             MorpherMod.LOGGER.error("[Morpher] No se pudo cargar el overlay: {}", path, e);
@@ -122,5 +123,43 @@ public class OverlayManager {
 
     public static Path getDataDir() {
         return DATA_DIR;
+    }
+
+    public static boolean saveOverlay(String name, CharacterOverlay overlay) {
+        if (name == null || overlay == null) return false;
+        ensureFolderStructure();
+
+        String safeName = name.trim();
+        while (safeName.startsWith("/") || safeName.startsWith("\\")) {
+            safeName = safeName.substring(1).trim();
+        }
+        if (safeName.isEmpty()) return false;
+
+        safeName = safeName.replaceAll("[^a-zA-Z0-9_/\\\\-]", "");
+        while (safeName.startsWith("/") || safeName.startsWith("\\")) {
+            safeName = safeName.substring(1).trim();
+        }
+        if (safeName.isEmpty()) return false;
+
+        String fileName = safeName.endsWith(".json") ? safeName : safeName + ".json";
+        Path baseDir = OVERLAYS_DIR.toAbsolutePath().normalize();
+        Path file = baseDir.resolve(fileName).normalize();
+
+        if (!file.startsWith(baseDir)) {
+            MorpherMod.LOGGER.warn("[Morpher] Intento de guardar overlay fuera de OVERLAYS_DIR: {}", file);
+            return false;
+        }
+
+        try {
+            if (file.getParent() != null && !Files.exists(file.getParent())) {
+                Files.createDirectories(file.getParent());
+            }
+            Files.writeString(file, GSON.toJson(overlay), StandardCharsets.UTF_8);
+            reload();
+            return true;
+        } catch (Exception e) {
+            MorpherMod.LOGGER.error("[Morpher] No se pudo guardar el overlay en {}", file, e);
+            return false;
+        }
     }
 }

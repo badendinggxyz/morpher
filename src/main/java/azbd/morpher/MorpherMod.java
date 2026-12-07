@@ -5,11 +5,11 @@ import azbd.morpher.assets.AssetServer;
 import azbd.morpher.assets.MorphConfigurationTask;
 import azbd.morpher.command.MorphCommands;
 import azbd.morpher.morph.MorphData;
+import azbd.morpher.morph.ForceModelManager;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerConfigurationConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerConfigurationNetworking;
@@ -58,7 +58,7 @@ public class MorpherMod implements ModInitializer {
         });
 
         ServerConfigurationConnectionEvents.CONFIGURE.register((handler, server) -> {
-            if (ServerConfigurationNetworking.canSend(handler, AssetReceiver.InicioPayload.ID)) {
+            if (ServerConfigurationNetworking.canSend(handler, AssetReceiver.HashPayload.ID)) {
                 handler.addTask(new MorphConfigurationTask(handler));
             }
         });
@@ -68,6 +68,14 @@ public class MorpherMod implements ModInitializer {
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
                 MorphData.handlePlayerDisconnect(handler.getPlayer()));
+
+        net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents.START_TRACKING.register((entity, player) -> {
+            if (entity instanceof ServerPlayerEntity tracked) {
+                MorphData.syncToPlayer(tracked, player);
+            }
+        });
+        net.fabricmc.fabric.api.entity.event.v1.ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD.register((player, origin, destination) ->
+                MorphData.handleDimensionChange(player));
 
         net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AFTER_DEATH.register((entity, damageSource) -> {
             if (entity instanceof ServerPlayerEntity player) {
@@ -85,6 +93,18 @@ public class MorpherMod implements ModInitializer {
 
         ServerLifecycleEvents.SERVER_STARTING.register(server ->
                 AssetServer.initialize());
+
+        ServerLifecycleEvents.SERVER_STARTED.register(server ->
+                ForceModelManager.get(server));
+
+        ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, resourceManager, success) -> {
+            if (success) {
+                MorphCommands.invalidateSuggestionCache();
+                azbd.morpher.overlay.OverlayManager.reload();
+                AssetServer.invalidateCache();
+                server.getPlayerManager().getPlayerList().forEach(AssetServer::sendToPlayer);
+            }
+        });
 
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
             clearScheduledTasks();

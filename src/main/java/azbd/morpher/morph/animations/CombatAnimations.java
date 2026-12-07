@@ -15,7 +15,6 @@ public class CombatAnimations {
     private final MorphEntity entity;
     private AnimationController<MorphEntity> controller;
 
-    private Hand lastSwingHand = Hand.MAIN_HAND;
 
     public CombatAnimations(MorphEntity entity) {
         this.entity = entity;
@@ -35,7 +34,7 @@ public class CombatAnimations {
 
         if (entity.animationPath == null || entity.animationPath.isEmpty()) return PlayState.STOP;
 
-        if (!entity.currentAnimation.equals("empty")) return PlayState.STOP;
+        if (morphState.isForcedEmoteMode() && !entity.currentAnimation.equals("empty")) return PlayState.STOP;
 
         if (player.handSwinging) {
             state.getController().forceAnimationReset();
@@ -50,23 +49,22 @@ public class CombatAnimations {
                     swingHand = Hand.MAIN_HAND;
                 }
 
-                lastSwingHand = swingHand;
 
                 boolean isMainHandSwing = swingHand == Hand.MAIN_HAND;
                 boolean mainIsRight     = player.getMainArm() == Arm.RIGHT;
                 boolean rightArmSwing   = (isMainHandSwing == mainIsRight);
 
-                if (rightArmSwing) {
-                    state.setAnimation(RawAnimation.begin().thenPlay("swing.main_hand"));
+                String animName = rightArmSwing ? "swing.main_hand" : "swing.off_hand";
+                if (entity.hasAnimation(animName)) {
+                    state.setAnimation(RawAnimation.begin().thenPlay(animName));
                 } else {
-                    state.setAnimation(RawAnimation.begin().thenPlay("swing.off_hand"));
+                    return PlayState.STOP;
                 }
             }
             return PlayState.CONTINUE;
         }
 
         if (this.controller.getAnimationState() == AnimationController.State.STOPPED) {
-            player.handSwinging = false;
             return PlayState.STOP;
         }
 

@@ -5,6 +5,7 @@ import azbd.morpher.morph.MorphEntity;
 import azbd.morpher.render.handlers.ArmorRenderHandler;
 import azbd.morpher.render.handlers.ItemRenderHandler;
 import azbd.morpher.render.handlers.VisibilityHandler;
+import azbd.morpher.util.ResourceUtils;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.DiffuseLighting;
@@ -31,7 +32,6 @@ public class MorphRenderer extends GeoReplacedEntityRenderer<PlayerEntity, Morph
     private final ItemRenderHandler items;
     private final VisibilityHandler visibility;
 
-    private static boolean bonesReady = false;
     private boolean isGuiRender = false;
     private boolean isRenderingLayer = false;
     private VertexConsumerProvider currentBuffer;
@@ -56,13 +56,9 @@ public class MorphRenderer extends GeoReplacedEntityRenderer<PlayerEntity, Morph
 
         this.addRenderLayer(items.createItemLayer());
         this.addRenderLayer(new azbd.morpher.render.layer.AnimatedGeoLayer(this));
+        this.addRenderLayer(new azbd.morpher.render.layer.CapeRenderLayer(this));
 
         ((MorphEntity) this.animatable).setRenderer(this, this.getCurrentEntity());
-    }
-
-    @Override
-    public void render(PlayerEntity entity, float entityYaw, float partialTick, MatrixStack poseStack, VertexConsumerProvider bufferSource, int packedLight) {
-        super.render(entity, entityYaw, partialTick, poseStack, bufferSource, packedLight);
     }
 
     @Override
@@ -108,6 +104,7 @@ public class MorphRenderer extends GeoReplacedEntityRenderer<PlayerEntity, Morph
         PlayerEntity p = this.getCurrentEntity();
         if (p == null) return;
         e.currentPlayer = p;
+        MorphData.PlayerMorphState state = MorphData.get(p);
 
         azbd.morpher.render.handlers.MorphMolang.updateForPlayer(p, tick);
 
@@ -115,8 +112,6 @@ public class MorphRenderer extends GeoReplacedEntityRenderer<PlayerEntity, Morph
             this.lastInstanceId = p.getId();
             e.resetArmAndPoseControllers(p.getId());
         }
-
-        MorphData.PlayerMorphState state = MorphData.get(p);
 
         String modelPath = SkinResolver.resolvePlayerModelPath(p, state);
         String animPath  = (state.animation == null || state.animation.isEmpty()) ? "default" : state.animation;
@@ -131,7 +126,6 @@ public class MorphRenderer extends GeoReplacedEntityRenderer<PlayerEntity, Morph
 
         String layer = state.layerName;
         e.setLayerName(layer);
-        armor.setLayerName(layer);
 
         super.preRender(mat, e, geoModel, buf, buffer, reRender, tick, light, overlay, packedColor);
 
@@ -149,7 +143,6 @@ public class MorphRenderer extends GeoReplacedEntityRenderer<PlayerEntity, Morph
         MinecraftClient mc = MinecraftClient.getInstance();
         this.currentBuffer = buf;
         PlayerEntity p = getCurrentEntity();
-        MorphData.PlayerMorphState state = MorphData.get(p);
 
         float alpha = visibility.getBodyAlpha(p, mc.player);
 
@@ -171,11 +164,6 @@ public class MorphRenderer extends GeoReplacedEntityRenderer<PlayerEntity, Morph
                     RenderSystem.applyModelViewMatrix();
                     DiffuseLighting.enableGuiDepthLighting();
                 }
-            }
-
-            if (!bonesReady) {
-                bonesReady = true;
-                return;
             }
 
             if (visibility.shouldRenderArmor(p)) {
@@ -227,18 +215,22 @@ public class MorphRenderer extends GeoReplacedEntityRenderer<PlayerEntity, Morph
     }
 
     private Identifier getCustomTex(String path) {
-        return Identifier.of("morpher", "textures/" + path + ".png");
+        return ResourceUtils.formatTextureIdentifier(path);
     }
 
     @Override
     public RenderLayer getRenderType(MorphEntity e, Identifier tex,
                                      VertexConsumerProvider buf, float tick) {
-        return RenderLayer.getEntityTranslucent(this.getTextureLocation(e));
+        net.minecraft.entity.player.PlayerEntity target = e.getCurrentEntity();
+        if (target == null) return RenderLayer.getEntityCutoutNoCull(this.getTextureLocation(e));
+        float alpha = visibility.getBodyAlpha(target, net.minecraft.client.MinecraftClient.getInstance().player);
+        return alpha >= 1.0F
+                ? RenderLayer.getEntityCutoutNoCull(this.getTextureLocation(e))
+                : RenderLayer.getEntityTranslucent(this.getTextureLocation(e));
     }
 
     public GeoModel<MorphEntity> getPlayerModel() { return model; }
     public ArmorRenderHandler getArmorHandler()    { return armor; }
-    public static boolean areBonesReady()         { return bonesReady; }
     public VisibilityHandler getVisibility()       { return visibility; }
 
     @Override
